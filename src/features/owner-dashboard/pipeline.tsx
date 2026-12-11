@@ -8,7 +8,7 @@ import type { Booking, Truck } from "@/lib/types";
 
 const COLUMNS: { title: string; hint: string; stages: BookingStage[]; tone: string }[] = [
   { title: "Waiting for deposit", hint: "Accepted; the importer pays 50% within the hour.", stages: ["DEPOSIT_DUE"], tone: "border-t-warn" },
-  { title: "Preparing", hint: "Deposit paid; cargo and tax documents next.", stages: ["DOCUMENTS_DUE", "READY_TO_START"], tone: "border-t-brand" },
+  { title: "Preparing", hint: "Deposit paid; documents uploaded, then checked by iBanga.", stages: ["DOCUMENTS_DUE", "DOCUMENTS_IN_REVIEW", "READY_TO_START"], tone: "border-t-brand" },
   { title: "On the road", hint: "In transit, or delivered and awaiting the balance.", stages: ["ON_THE_ROAD", "BALANCE_DUE"], tone: "border-t-accent" },
 ];
 
@@ -25,7 +25,9 @@ function TripCard({ booking, truck }: { booking: Booking; truck?: Truck }) {
         : "Deposit window closed"
       : stage === "DOCUMENTS_DUE"
         ? `Waiting for ${missing.map((item) => item.label.toLowerCase()).join(" and ")}`
-        : stage === "READY_TO_START"
+        : stage === "DOCUMENTS_IN_REVIEW"
+          ? "Documents in · iBanga is checking them"
+          : stage === "READY_TO_START"
           ? "Ready: you or your driver can start the trip"
           : stage === "BALANCE_DUE"
             ? "Delivered · importer confirms and pays the balance"

@@ -6,7 +6,7 @@ import { BookingBadge } from "@/components/status-badge";
 import { useToast } from "@/components/toast";
 import { ConfirmDialog, formatDate } from "@/components/ui";
 import { Icon, RouteLine, StageProgress } from "@/features/importer-dashboard/kit";
-import { DOCUMENT_KIND_LABEL, REQUIRED_DOCUMENTS, depositPaid, openBookingDocument } from "@/lib/booking-stage";
+import { DOCUMENT_KIND_LABEL, DOCUMENT_STATUS_LABEL, REQUIRED_DOCUMENTS, depositPaid, documentStatus, documentsApproved, openBookingDocument } from "@/lib/booking-stage";
 import { useIbanga } from "@/lib/store";
 import type { Booking, BookingStatus } from "@/lib/types";
 import { GpsShare } from "./gps-share";
@@ -35,7 +35,14 @@ export function CurrentTrip({ booking, importerName }: { booking: Booking; impor
   const [composing, setComposing] = useState(false);
   const documents = booking.documents ?? [];
   const paid = depositPaid(booking);
-  const docsReady = REQUIRED_DOCUMENTS.every((required) => documents.some((document) => document.kind === required.kind));
+  const docsReady = documentsApproved(booking);
+  // Per required kind: approved, uploaded and being checked, or still missing.
+  const kindState = (kind: string) =>
+    documents.some((document) => document.kind === kind && documentStatus(document) === "APPROVED")
+      ? "APPROVED"
+      : documents.some((document) => document.kind === kind && documentStatus(document) === "PENDING")
+        ? "PENDING"
+        : "MISSING";
   const canStart = booking.status === "ACCEPTED" && paid && docsReady;
   const legs = booking.routeLegs ?? [];
 
@@ -105,7 +112,18 @@ export function CurrentTrip({ booking, importerName }: { booking: Booking; impor
             <ul className="mt-2 space-y-2.5">
               <Check ok={paid} label="Deposit paid" hint={paid ? "50% held by iBanga." : "The importer pays 50% after the owner accepts."} />
               {REQUIRED_DOCUMENTS.map((required) => (
-                <Check key={required.kind} ok={documents.some((document) => document.kind === required.kind)} label={required.label} hint={required.hint} />
+                <Check
+                  key={required.kind}
+                  ok={kindState(required.kind) === "APPROVED"}
+                  label={required.label}
+                  hint={
+                    kindState(required.kind) === "APPROVED"
+                      ? "Approved by iBanga."
+                      : kindState(required.kind) === "PENDING"
+                        ? "Uploaded · iBanga is checking it."
+                        : `Not uploaded yet. ${required.hint}`
+                  }
+                />
               ))}
             </ul>
           </div>
@@ -116,6 +134,7 @@ export function CurrentTrip({ booking, importerName }: { booking: Booking; impor
                   <button type="button" onClick={() => void open(document.id)} className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-line bg-background px-2.5 py-1.5 text-xs font-medium text-navy transition hover:border-brand hover:text-brand">
                     <Icon name="file" className="h-3.5 w-3.5" />
                     <span className="truncate">{DOCUMENT_KIND_LABEL[document.kind]}: {document.name}</span>
+                    <span className="shrink-0 text-muted">· {DOCUMENT_STATUS_LABEL[documentStatus(document)]}</span>
                   </button>
                 </li>
               ))}
@@ -149,7 +168,7 @@ export function CurrentTrip({ booking, importerName }: { booking: Booking; impor
           ) : null}
         </div>
         {booking.status === "ACCEPTED" && !canStart ? (
-          <p className="text-xs text-warn">The trip can start once the deposit is paid and the cargo and tax documents are uploaded.</p>
+          <p className="text-xs text-warn">The trip can start once the deposit is paid and iBanga has approved the cargo and tax documents.</p>
         ) : null}
       </div>
 

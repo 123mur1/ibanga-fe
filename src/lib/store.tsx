@@ -237,6 +237,12 @@ type Store = {
     bookingId: string,
     documentId: string,
   ) => Promise<string | null>;
+  /** Administrator: approve or reject a cargo or tax document before the trip starts. */
+  reviewBookingDocument: (
+    bookingId: string,
+    documentId: string,
+    decision: { approve: boolean; reason?: string },
+  ) => Promise<string | null>;
   /** Driver or owner: message everyone on the trip (emailed); with delayDays it moves the delivery. */
   sendTripUpdate: (
     bookingId: string,
@@ -1073,6 +1079,22 @@ export function IbangaProvider({ children }: { children: React.ReactNode }) {
     [refreshAfterMutation],
   );
 
+  const reviewBookingDocument = useCallback<Store["reviewBookingDocument"]>(
+    async (bookingId, documentId, decision) => {
+      try {
+        await api(
+          `/bookings/${encodeURIComponent(bookingId)}/documents/${encodeURIComponent(documentId)}/review`,
+          { method: "PATCH", body: JSON.stringify(decision) },
+        );
+        await refreshAfterMutation();
+        return null;
+      } catch (error) {
+        return errorMessage(error, "Could not save the review.");
+      }
+    },
+    [refreshAfterMutation],
+  );
+
   const sendTripUpdate = useCallback<Store["sendTripUpdate"]>(
     async (bookingId, input) => {
       try {
@@ -1219,6 +1241,7 @@ export function IbangaProvider({ children }: { children: React.ReactNode }) {
       confirmReceipt,
       uploadBookingDocument,
       removeBookingDocument,
+      reviewBookingDocument,
       sendTripUpdate,
       decideDelay,
       addReview,
@@ -1267,6 +1290,7 @@ export function IbangaProvider({ children }: { children: React.ReactNode }) {
       confirmReceipt,
       uploadBookingDocument,
       removeBookingDocument,
+      reviewBookingDocument,
       sendTripUpdate,
       decideDelay,
       addReview,

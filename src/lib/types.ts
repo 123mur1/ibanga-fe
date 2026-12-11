@@ -127,8 +127,15 @@ export type BookingDocument = {
   name: string;
   mimeType: string;
   sizeBytes: number;
+  /** An administrator checks each document; the trip starts once cargo and tax are APPROVED. */
+  status?: BookingDocumentStatus;
+  reviewedAt?: string | null;
+  reviewedById?: string | null;
+  rejectionReason?: string | null;
   createdAt: string;
 };
+
+export type BookingDocumentStatus = "PENDING" | "APPROVED" | "REJECTED";
 
 export type TripDelay = {
   id: string;

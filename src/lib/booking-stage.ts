@@ -1,5 +1,5 @@
 import { api, apiUrl, readAuthToken } from "./api";
-import type { Booking, BookingDocumentKind, TripQuote } from "./types";
+import type { Booking, BookingDocument, BookingDocumentKind, BookingDocumentStatus, TripQuote } from "./types";
 
 /**
  * The booking journey, shared by every screen. The server decides; these helpers only read the
@@ -8,7 +8,8 @@ import type { Booking, BookingDocumentKind, TripQuote } from "./types";
  *   PENDING (owner answers, never expires)
  *   → ACCEPTED, deposit due: pay 50% within DEPOSIT_WINDOW_MINUTES or the booking is cancelled
  *   → ACCEPTED, deposit paid: upload cargo and tax documents
- *   → ACCEPTED, documents in: the owner or driver starts the trip
+ *   → ACCEPTED, documents in: an iBanga administrator checks and approves them
+ *   → ACCEPTED, documents approved: the owner or an approved driver starts the trip
  *   → IN_PROGRESS → DELIVERED: the importer confirms receipt and pays the other 50%
  *   → COMPLETED
  */
@@ -29,6 +30,7 @@ export type BookingStage =
   | "REQUESTED"
   | "DEPOSIT_DUE"
   | "DOCUMENTS_DUE"
+  | "DOCUMENTS_IN_REVIEW"
   | "READY_TO_START"
   | "ON_THE_ROAD"
   | "BALANCE_DUE"
@@ -40,6 +42,7 @@ export const STAGE_LABEL: Record<BookingStage, string> = {
   REQUESTED: "Waiting for the owner",
   DEPOSIT_DUE: "Pay the 50% deposit",
   DOCUMENTS_DUE: "Upload cargo and tax documents",
+  DOCUMENTS_IN_REVIEW: "iBanga is checking the documents",
   READY_TO_START: "Ready to start",
   ON_THE_ROAD: "On the road",
   BALANCE_DUE: "Confirm receipt and pay the balance",
@@ -53,6 +56,7 @@ export const STAGE_ORDER: BookingStage[] = [
   "REQUESTED",
   "DEPOSIT_DUE",
   "DOCUMENTS_DUE",
+  "DOCUMENTS_IN_REVIEW",
   "READY_TO_START",
   "ON_THE_ROAD",
   "BALANCE_DUE",
@@ -84,9 +88,42 @@ export function paidInFull(booking: Pick<Booking, "payment">) {
   return !payment.depositRwf || Boolean(payment.balancePaidAt);
 }
 
+/** A document's review state. Older documents without one count as waiting for review. */
+export function documentStatus(document: Pick<BookingDocument, "status">): BookingDocumentStatus {
+  return document.status ?? "PENDING";
+}
+
+export const DOCUMENT_STATUS_LABEL: Record<BookingDocumentStatus, string> = {
+  PENDING: "Being checked",
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+};
+
+/** Required documents with no usable upload: none yet, or only rejected ones. */
 export function missingDocuments(booking: Pick<Booking, "documents">) {
-  const kinds = new Set((booking.documents ?? []).map((document) => document.kind));
-  return REQUIRED_DOCUMENTS.filter((required) => !kinds.has(required.kind));
+  const usable = (booking.documents ?? []).filter((document) => documentStatus(document) !== "REJECTED");
+  return REQUIRED_DOCUMENTS.filter((required) => !usable.some((document) => document.kind === required.kind));
+}
+
+/** Required documents that are uploaded but not yet approved by an administrator. */
+export function documentsInReview(booking: Pick<Booking, "documents">) {
+  const documents = booking.documents ?? [];
+  const missing = missingDocuments(booking);
+  return REQUIRED_DOCUMENTS.filter(
+    (required) =>
+      !missing.includes(required) &&
+      !documents.some((document) => document.kind === required.kind && documentStatus(document) === "APPROVED"),
+  );
+}
+
+/** Whether a cargo and a tax document are both approved, so the trip may start. */
+export function documentsApproved(booking: Pick<Booking, "documents">) {
+  return !missingDocuments(booking).length && !documentsInReview(booking).length;
+}
+
+/** Documents waiting for an administrator's decision. */
+export function pendingDocuments(booking: Pick<Booking, "documents">) {
+  return (booking.documents ?? []).filter((document) => documentStatus(document) === "PENDING");
 }
 
 /** When the deposit window closes, or null when no deposit is due. */
@@ -101,7 +138,8 @@ export function bookingStage(booking: Booking): BookingStage {
       return "REQUESTED";
     case "ACCEPTED":
       if (!depositPaid(booking)) return "DEPOSIT_DUE";
-      return missingDocuments(booking).length ? "DOCUMENTS_DUE" : "READY_TO_START";
+      if (missingDocuments(booking).length) return "DOCUMENTS_DUE";
+      return documentsInReview(booking).length ? "DOCUMENTS_IN_REVIEW" : "READY_TO_START";
     case "IN_PROGRESS":
       return "ON_THE_ROAD";
     case "DELIVERED":

@@ -97,6 +97,14 @@ export function importerActions(bookings: Booking[]): Action[] {
         cta: "Upload",
       });
     }
+    const rejected = (booking.documents ?? []).filter((document) => document.status === "REJECTED" && missingDocuments(booking).some((item) => item.kind === document.kind));
+    if (rejected.length && stage === "DOCUMENTS_DUE") {
+      // The upload action above already asks for the file; say why it is needed again.
+      const last = actions[actions.length - 1];
+      last.title = "A document was rejected: upload a new one";
+      last.detail = `iBanga could not accept ${rejected.map((document) => `"${document.name}"${document.rejectionReason ? ` (${document.rejectionReason})` : ""}`).join(", ")}. Upload a corrected file so the trip ${route} can start.`;
+      last.tone = "bad";
+    }
   }
   return actions.sort((a, b) => a.urgency - b.urgency || (a.deadline?.getTime() ?? Infinity) - (b.deadline?.getTime() ?? Infinity));
 }

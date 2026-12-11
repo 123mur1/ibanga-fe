@@ -192,7 +192,10 @@ export type Driver = {
   licenceExpiry: string;
   status: DriverStatus;
   verification: VerificationStatus;
+  /** Why an administrator did not approve the driver, shown to the owner and the driver. */
+  verificationNote?: string;
   photo?: string;
+  /** The driver's usual truck. The owner can also assign them to any other truck they own. */
   assignedTruckId?: Id;
   joinedAt: IsoDate;
   tripsCompleted: number;

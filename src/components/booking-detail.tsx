@@ -140,7 +140,7 @@ export function BookingDetail({
                   )}
                 </section>
 
-                {role !== "ADMIN" ? <BookingDocumentsPanel booking={booking} role={role} /> : null}
+                <BookingDocumentsPanel booking={booking} role={role} />
 
                 <section className="overflow-hidden rounded-2xl border border-line bg-card shadow-soft">
                   <div className="border-b border-line bg-background/60 px-5 py-4">

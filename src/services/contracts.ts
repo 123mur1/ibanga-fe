@@ -175,6 +175,11 @@ export interface DriverService {
   update(actor: Actor, id: Id, patch: Partial<DriverInput>): Promise<Driver>;
   /** PATCH /drivers/:id/status */
   setStatus(actor: Actor, id: Id, status: DriverStatus): Promise<Driver>;
+  /**
+   * Administrator only: approve or reject a driver. Only approved drivers can be assigned to a
+   * truck and see or run trips. A rejection needs a reason, shown to the owner and the driver.
+   */
+  setVerification(actor: Actor, id: Id, decision: { approve: boolean; reason?: string }): Promise<Driver>;
   /** GET /driver-assignments */
   listAssignments(
     actor: Actor,

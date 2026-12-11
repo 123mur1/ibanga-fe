@@ -1,394 +1,398 @@
 "use client";
 
-import { useState } from "react";
-import { jsPDF } from "jspdf";
-import autoTable from "jspdf-autotable";
+import Link from "next/link";
+import { useMemo, useState } from "react";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { RequireAuth } from "@/components/require-auth";
-import { StatusBars } from "@/components/charts";
-import { DashboardWelcomeCard, GhostButton, StatCard } from "@/components/ui";
+import { DashboardWelcomeCard } from "@/components/ui";
+import { computeKpis, type AnalyticsInput } from "@/features/admin-platform/analytics";
+import { useNow } from "@/features/admin-platform/use-now";
+import {
+  ChartCard,
+  ColumnChart,
+  DataTable,
+  EmptyState,
+  fmt,
+  Funnel,
+  Heatmap,
+  KpiTile,
+  LiveFigure,
+  RankedBars,
+  ShareBar,
+  SplitBars,
+  TrendChart,
+} from "@/features/admin-dashboard/charts";
+import {
+  capacityHistogram,
+  cargoMix,
+  change,
+  corridors,
+  CURRENCY,
+  destinationCountries,
+  earliestDay,
+  fleetByType,
+  funnel,
+  inPeriod,
+  isoInterval,
+  isPaid,
+  isReleased,
+  paymentMethodMix,
+  paymentPipeline,
+  PERIOD_OPTIONS,
+  periodFigures,
+  pointChange,
+  resolvePeriod,
+  ROLE_LABEL,
+  series,
+  snapshot,
+  statusMix,
+  TIME_ZONE_LABEL,
+  topImporters,
+  topOwners,
+  usersByRole,
+  verificationMix,
+  weekdayHourMatrix,
+  type DashboardInput,
+  type Leader,
+  type PeriodKey,
+} from "@/features/admin-dashboard/metrics";
+import {
+  BOOKING_COLUMNS,
+  bookingRow,
+  downloadCsv,
+  downloadExcel,
+  downloadPdf,
+  isoStamp,
+  type Report,
+  type ReportSection,
+} from "@/features/admin-dashboard/reports";
+import { useOps } from "@/hooks/use-ops";
 import { useIbanga } from "@/lib/store";
-import type { Booking, BookingStatus, Role } from "@/lib/types";
-import Link from "next/link";
+import { PAYMENT_METHOD_LABEL } from "@/lib/types";
+import { pendingDocuments } from "@/lib/booking-stage";
 
-const STATUS_FLOW: { status: BookingStatus; label: string; tone: string }[] = [
-  { status: "PENDING", label: "Pending", tone: "bg-brand/40 text-white" },
-  { status: "ACCEPTED", label: "Accepted", tone: "bg-brand/60 text-white" },
-  { status: "IN_PROGRESS", label: "In progress", tone: "bg-brand/80 text-white" },
-  { status: "DELIVERED", label: "Delivered", tone: "bg-brand text-white" },
-  { status: "COMPLETED", label: "Completed", tone: "bg-brand-dark text-white" },
-  { status: "DISPUTED", label: "Disputed", tone: "bg-navy text-white" },
-  { status: "REJECTED", label: "Rejected", tone: "bg-line text-muted" },
-  { status: "CANCELLED", label: "Cancelled", tone: "bg-line text-muted" },
+type ReportKind = "summary" | "bookings" | "payments" | "trucks" | "users" | "owners" | "corridors" | "disputes" | "refunds";
+
+const REPORTS: { kind: ReportKind; label: string; description: string }[] = [
+  { kind: "summary", label: "Executive summary", description: "Every headline figure against the previous period, plus status, funnel, corridors, cargo, payments, fleet, users, leaders and operational risk." },
+  { kind: "bookings", label: "Booking register", description: "One row per booking created in the period: parties, route, dates, distance, price and payment." },
+  { kind: "payments", label: "Payments & commission", description: "Every payment received in the period with receipt, method, escrow status, commission and owner share." },
+  { kind: "trucks", label: "Fleet register", description: "Every truck with type, capacity, owner, verification, availability and its bookings and value in the period." },
+  { kind: "users", label: "User directory", description: "Every account with role, status, registration date and booking activity in the period." },
+  { kind: "owners", label: "Truck owner performance", description: "Bookings, completion rate, booking value, commission and rating per owner for the period." },
+  { kind: "corridors", label: "Corridor analysis", description: "Bookings and booking value per pickup → destination corridor in the period." },
+  { kind: "disputes", label: "Disputes", description: "Disputes raised in the period with status, reason and resolution time." },
+  { kind: "refunds", label: "Refunds", description: "Refund requests in the period with amounts requested and approved, and payout state." },
 ];
 
-const STATUS_COLORS: Record<BookingStatus, string> = {
-  PENDING: "#cfe6ef",
-  ACCEPTED: "#a3cfe0",
-  IN_PROGRESS: "#5aa3c0",
-  DELIVERED: "#00628b",
-  COMPLETED: "#0a3d50",
-  DISPUTED: "#122832",
-  REJECTED: "#d5e0e7",
-  CANCELLED: "#e8eef2",
+const ICONS = {
+  csv: <path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3" />,
+  pdf: <><path d="M7 3h7l5 5v13H7z" /><path d="M14 3v5h5M10 14h6M10 17h6" /></>,
+  xls: <><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M4 10h16M10 4v16" /></>,
 };
 
-type AdminReportUser = {
-  id: string;
-  name: string;
-  email: string;
-  phone: string | null;
-  role: Role;
-  location: string | null;
-  company: string | null;
-  createdAt: string;
-};
-
-type ReportKind = "overview" | "bookings" | "trucks" | "users";
-
-function getMonthlyBookingCounts(bookings: Booking[]) {
-  const now = new Date();
-  const firstMonth = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1),
+function SectionHeading({ id, title, description }: { id: string; title: string; description: string }) {
+  return (
+    <div className="mb-4 mt-10 flex flex-wrap items-end justify-between gap-2 border-b border-line pb-3" id={id}>
+      <div>
+        <h2 className="font-display text-xl font-semibold tracking-tight text-navy">{title}</h2>
+        <p className="mt-0.5 text-sm text-muted">{description}</p>
+      </div>
+    </div>
   );
-  const months = Array.from({ length: 6 }, (_, index) => {
-    const date = new Date(
-      Date.UTC(firstMonth.getUTCFullYear(), firstMonth.getUTCMonth() + index, 1),
-    );
-    return {
-      label: date.toLocaleDateString("en", { month: "short", timeZone: "UTC" }),
-      count: 0,
-    };
-  });
-
-  for (const booking of bookings) {
-    const createdAt = new Date(booking.createdAt);
-    if (Number.isNaN(createdAt.getTime())) continue;
-    const monthIndex =
-      (createdAt.getUTCFullYear() - firstMonth.getUTCFullYear()) * 12 +
-      createdAt.getUTCMonth() -
-      firstMonth.getUTCMonth();
-    if (monthIndex >= 0 && monthIndex < months.length) {
-      months[monthIndex].count += 1;
-    }
-  }
-
-  return months;
 }
 
-function getMonthlyUserRegistrations(users: AdminReportUser[]) {
-  const now = new Date();
-  const firstMonth = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1),
+function LeaderTable({ leaders, kind }: { leaders: Leader[]; kind: "owner" | "importer" }) {
+  if (!leaders.length) return <EmptyState>No bookings in this period.</EmptyState>;
+  const maxValue = Math.max(1, ...leaders.map((leader) => leader.valueRwf));
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-130 border-collapse text-sm">
+        <caption className="sr-only">{kind === "owner" ? "Top truck owners" : "Top importers"} by booking value</caption>
+        <thead>
+          <tr className="text-xs uppercase tracking-wide text-muted">
+            <th scope="col" className="w-8 py-2 text-left font-semibold">#</th>
+            <th scope="col" className="py-2 text-left font-semibold">{kind === "owner" ? "Owner" : "Importer"}</th>
+            <th scope="col" className="py-2 text-right font-semibold">Bookings</th>
+            <th scope="col" className="py-2 text-right font-semibold">Completed</th>
+            <th scope="col" className="py-2 pl-4 text-left font-semibold">Booking value ({CURRENCY})</th>
+            {kind === "owner" ? <th scope="col" className="py-2 text-right font-semibold">Rating</th> : null}
+          </tr>
+        </thead>
+        <tbody>
+          {leaders.map((leader, index) => (
+            <tr key={leader.id} className="border-t border-line">
+              <td className="py-2 tabular-nums text-muted">{index + 1}</td>
+              <th scope="row" className="py-2 text-left font-normal">
+                <span className="block font-semibold text-navy">{leader.name}</span>
+                <span className="block text-xs text-muted">{leader.detail}</span>
+              </th>
+              <td className="py-2 text-right tabular-nums text-navy">{fmt.int(leader.bookings)}</td>
+              <td className="py-2 text-right tabular-nums text-muted">{fmt.pct(leader.completionRate, 0)}</td>
+              <td className="py-2 pl-4">
+                <div className="flex items-center gap-2">
+                  <div className="h-1.5 w-20 overflow-hidden rounded-full bg-background">
+                    <div className="h-full rounded-full bg-brand" style={{ width: `${(leader.valueRwf / maxValue) * 100}%` }} />
+                  </div>
+                  <span className="tabular-nums text-navy">{fmt.int(leader.valueRwf)}</span>
+                </div>
+              </td>
+              {kind === "owner" ? <td className="py-2 text-right tabular-nums text-muted">{leader.rating === null ? "—" : `${leader.rating.toFixed(1)} / 5`}</td> : null}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
-  const months = Array.from({ length: 6 }, (_, index) => {
-    const date = new Date(
-      Date.UTC(firstMonth.getUTCFullYear(), firstMonth.getUTCMonth() + index, 1),
-    );
-    return {
-      label: date.toLocaleDateString("en", { month: "short", timeZone: "UTC" }),
-      IMPORTER: 0,
-      TRUCK_OWNER: 0,
-      DRIVER: 0,
-      ADMIN: 0,
-    };
-  });
-
-  for (const user of users) {
-    const createdAt = new Date(user.createdAt);
-    if (Number.isNaN(createdAt.getTime())) continue;
-    const monthIndex =
-      (createdAt.getUTCFullYear() - firstMonth.getUTCFullYear()) * 12 +
-      createdAt.getUTCMonth() -
-      firstMonth.getUTCMonth();
-    if (monthIndex >= 0 && monthIndex < months.length) {
-      months[monthIndex][user.role] += 1;
-    }
-  }
-
-  return months;
-}
-
-function downloadCsv(
-  fileName: string,
-  headers: string[],
-  rows: unknown[][],
-) {
-  const escapeCell = (value: unknown) => {
-    const text = String(value ?? "");
-    const safeText = /^[=+\-@]/.test(text) ? `'${text}` : text;
-    return `"${safeText.replaceAll('"', '""')}"`;
-  };
-  const csv = [headers, ...rows]
-    .map((row) => row.map(escapeCell).join(","))
-    .join("\r\n");
-  const url = URL.createObjectURL(
-    new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }),
-  );
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 export default function AdminHome() {
-  const {
-    trucks,
-    bookings,
-    disputes,
-    users: accountUsers,
-    adminCommission: commission,
-    currentUser,
-  } = useIbanga();
+  const { trucks, bookings, disputes, refunds, reviews, users, adminCommission: commission, currentUser, refreshMarketplace } = useIbanga();
+  const ops = useOps();
+  const now = useNow();
+  const [periodKey, setPeriodKey] = useState<PeriodKey>("30d");
+  const [reportKind, setReportKind] = useState<ReportKind>("summary");
+  const [refreshing, setRefreshing] = useState(false);
+
+  const input: DashboardInput = useMemo(() => ({ users, trucks, bookings, disputes, refunds, reviews }), [users, trucks, bookings, disputes, refunds, reviews]);
+  const period = useMemo(() => resolvePeriod(periodKey, new Date(now), earliestDay(input)), [periodKey, now, input]);
+  const current = useMemo(() => periodFigures(input, period), [input, period]);
+  const previous = useMemo(() => (period.previous ? periodFigures(input, period.previous) : null), [input, period]);
+  const live = useMemo(() => snapshot(input), [input]);
+  const inRange = useMemo(() => bookings.filter((booking) => inPeriod(booking.createdAt, period)), [bookings, period]);
+  const opsKpis = useMemo(() => {
+    const analyticsInput: AnalyticsInput = { users, trucks, bookings, refunds, disputes, ops, now: new Date(now) };
+    return computeKpis(analyticsInput, { from: period.start, to: period.end, shipmentStatus: "" });
+  }, [users, trucks, bookings, refunds, disputes, ops, now, period]);
+
+  const paymentSeries = series(bookings.filter(isPaid), (booking) => booking.payment!.paidAt, period, (booking) => booking.payment!.amountRwf);
+  const commissionSeries = series(bookings.filter(isReleased), (booking) => booking.payment!.releasedAt ?? booking.payment!.paidAt, period, (booking) => booking.payment!.commissionRwf);
+  const bookingSeries = series(bookings, (booking) => booking.createdAt, period);
+  const userSeries = series(users.filter((user) => user.role !== "ADMIN"), (user) => user.createdAt, period);
+  const roleSeries = (["IMPORTER", "TRUCK_OWNER", "DRIVER"] as const).map((role) => ({
+    role,
+    points: series(users.filter((user) => user.role === role), (user) => user.createdAt, period),
+  }));
+  const disputeSeries = series(disputes, (dispute) => dispute.createdAt, period);
+  const refundSeries = series(refunds, (refund) => refund.createdAt, period);
+  const incidentSeries = series(ops.incidents, (incident) => incident.createdAt, period);
+
+  const statuses = statusMix(inRange);
+  const stages = funnel(inRange);
+  const routes = corridors(inRange);
+  const cargo = cargoMix(inRange);
+  const countries = destinationCountries(inRange);
+  const methods = paymentMethodMix(bookings.filter((booking) => isPaid(booking) && inPeriod(booking.payment!.paidAt, period)));
+  const pipeline = paymentPipeline(bookings);
+  const fleet = fleetByType(trucks);
+  const verification = verificationMix(trucks);
+  const capacity = capacityHistogram(trucks);
+  const roles = usersByRole(users);
+  const heat = weekdayHourMatrix(inRange);
+  const owners = topOwners(input, inRange);
+  const importers = topImporters(input, inRange);
+
+  const comparison = period.previous ? "previous period" : null;
+  const periodText = `${period.label} · ${isoInterval(period)}`;
+  const granularityText = period.granularity === "day" ? "per day" : period.granularity === "week" ? "per week (Monday start)" : "per month";
   const firstName = (currentUser?.name ?? "").split(" ")[0] || "there";
-  const users: AdminReportUser[] = accountUsers.map((user) => ({
-    ...user,
-    phone: user.phone || null,
-    location: user.location || null,
-    company: user.company || null,
-    createdAt: user.createdAt ?? new Date(0).toISOString(),
-  }));
-  const userCount = users.length;
-  const [reportKind, setReportKind] = useState<ReportKind>("overview");
-  const userCountError = false;
-  const openDisputes = disputes.filter((d) => d.status === "OPEN").length;
-  const availableTrucks = trucks.filter((truck) => truck.status === "AVAILABLE").length;
-  const monthlyBookings = getMonthlyBookingCounts(bookings);
-  const maxMonthlyBookings = Math.max(1, ...monthlyBookings.map((month) => month.count));
-  const monthlyCommissions = (commission?.monthlyHistory ?? []).map(
-    ({ month, totalRwf }) => ({
-      label: new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en", {
-        month: "short",
-        timeZone: "UTC",
-      }),
-      totalRwf,
-    }),
-  );
-  const maxMonthlyCommission = Math.max(
-    1,
-    ...monthlyCommissions.map((month) => month.totalRwf),
-  );
-  const monthlyUserRegistrations = getMonthlyUserRegistrations(users);
-  const maxRegistrations = Math.max(
-    1,
-    ...monthlyUserRegistrations.flatMap((month) => [month.IMPORTER, month.TRUCK_OWNER, month.DRIVER, month.ADMIN]),
-  );
-  const registrationSeries = [
-    { key: "IMPORTER", label: "Importers", color: "#00628b" },
-    { key: "TRUCK_OWNER", label: "Truck owners", color: "#3f86a5" },
-    { key: "DRIVER", label: "Drivers", color: "#69a8a0" },
-    { key: "ADMIN", label: "Admins", color: "#8fbdd0" },
-  ] as const;
-  const registrationX = (index: number) =>
-    44 + (index * 552) / Math.max(1, monthlyUserRegistrations.length - 1);
-  const registrationY = (value: number) => 166 - (value / maxRegistrations) * 126;
-  const registrationLines = registrationSeries.map((series) => ({
-    ...series,
-    points: monthlyUserRegistrations.map((month, index) => ({
-      x: registrationX(index),
-      y: registrationY(month[series.key]),
-      value: month[series.key],
-      label: month.label,
-    })),
-  }));
-  const chartPoints = monthlyBookings.map((month, index) => ({
-    ...month,
-    x: 44 + (index * 552) / (monthlyBookings.length - 1),
-    y: 166 - (month.count / maxMonthlyBookings) * 126,
-  }));
-  const bookingLinePath = chartPoints
-    .map((point, index) => `${index === 0 ? "M" : "L"}${point.x},${point.y}`)
-    .join(" ");
-  const bookingAreaPath = `${bookingLinePath} L596,166 L44,166 Z`;
-
-  const liveTrips = bookings.filter((booking) =>
-    ["ACCEPTED", "IN_PROGRESS", "DELIVERED"].includes(booking.status),
-  ).length;
-  const payments = bookings.filter((booking) => booking.payment);
-  const totalPayments = payments.length;
-  const heldPayments = payments.filter((booking) => booking.payment?.status === "HELD").length;
-  const openDisputeList = disputes.filter((dispute) => dispute.status === "OPEN");
-  const totalPaymentsAmount = payments.reduce(
-    (sum, booking) => sum + (booking.payment?.amountRwf ?? 0),
-    0,
-  );
-  const earnedCommission = commission?.totalEarnedRwf ?? payments
-    .filter((booking) => booking.payment?.status === "RELEASED")
-    .reduce((sum, booking) => sum + (booking.payment?.commissionRwf ?? 0), 0);
-
-  const statusSlices = STATUS_FLOW.map((step) => ({
-    ...step,
-    count: bookings.filter((booking) => booking.status === step.status).length,
-    color: STATUS_COLORS[step.status],
-  }));
-  const statusTotal = Math.max(1, statusSlices.reduce((sum, slice) => sum + slice.count, 0));
-  const donutRadius = 54;
-  const donutCircumference = 2 * Math.PI * donutRadius;
-  const activeSlices = statusSlices.filter((slice) => slice.count > 0);
-  const donutSlices = activeSlices.map((slice, index) => {
-    const precedingFraction = activeSlices
-      .slice(0, index)
-      .reduce((sum, previous) => sum + previous.count / statusTotal, 0);
-    const fraction = slice.count / statusTotal;
-    return {
-      ...slice,
-      dash: fraction * donutCircumference,
-      offset: precedingFraction * donutCircumference,
-    };
+  const spark = (points: { value: number }[]) => points.map((point) => point.value);
+  const seriesTable = (points: { range: string; value: number; previous?: number }[], unit: string, format: (value: number) => string = fmt.int) => ({
+    columns: period.previous ? ["Period", `This period (${unit})`, `Previous period (${unit})`, "Change"] : ["Period", unit],
+    rows: points.map((point) => period.previous
+      ? [point.range, format(point.value), format(point.previous ?? 0), fmt.pct(change(point.value, point.previous ?? 0))]
+      : [point.range, format(point.value)]),
   });
 
-  function handleGenerateReport(format: "csv" | "pdf") {
-    const generatedAt = new Date().toISOString();
-    let headers: string[];
-    let rows: unknown[][];
-
-    if (reportKind === "bookings") {
-      headers = [
-        "Booking ID",
-        "Created at",
-        "Status",
-        "Cargo type",
-        "Importer ID",
-        "Truck ID",
-        "Pickup location",
-        "Destination",
-        "Agreed price RWF",
-        "Payment status",
-      ];
-      rows = bookings.map((booking) => [
-        booking.id,
-        booking.createdAt,
-        booking.status,
-        booking.cargoType,
-        booking.importerId,
-        booking.truckId,
-        booking.pickupLocation,
-        booking.destination,
-        booking.agreedPriceRwf ?? "",
-        booking.payment?.status ?? "",
-      ]);
-    } else if (reportKind === "trucks") {
-      headers = [
-        "Truck ID",
-        "Plate number",
-        "Owner",
-        "Owner ID",
-        "Status",
-        "Truck type",
-        "Capacity tons",
-        "Price per km RWF",
-        "Current location",
-        "Delivers to",
-      ];
-      rows = trucks.map((truck) => [
-        truck.id,
-        truck.plateNumber,
-        truck.owner?.name ?? "",
-        truck.ownerId,
-        truck.status,
-        truck.truckType,
-        truck.capacity,
-        truck.pricePerKmRwf ?? "",
-        truck.currentLocation,
-        (truck.destinations ?? []).join(", "),
-      ]);
-    } else if (reportKind === "users") {
-      headers = [
-        "User ID",
-        "Name",
-        "Email",
-        "Phone",
-        "Role",
-        "Location",
-        "Company",
-        "Created at",
-      ];
-      rows = users.map((user) => [
-        user.id,
-        user.name,
-        user.email,
-        user.phone,
-        user.role,
-        user.location,
-        user.company,
-        user.createdAt,
-      ]);
-    } else {
-      headers = [
-        "Generated at",
-        "Users",
-        "Trucks total",
-        "Trucks available",
-        "Trucks unavailable",
-        "Bookings total",
-        "Open disputes",
-        "Commission available RWF",
-        "Commission earned RWF",
-        ...STATUS_FLOW.map((step) => `${step.label} bookings`),
-      ];
-      rows = [[
-        generatedAt,
-        userCount ?? "Not loaded",
-        trucks.length,
-        availableTrucks,
-        trucks.length - availableTrucks,
-        bookings.length,
-        openDisputes,
-        commission?.availableRwf ?? "Not loaded",
-        commission?.totalEarnedRwf ?? "Not loaded",
-        ...STATUS_FLOW.map(
-          (step) => bookings.filter((booking) => booking.status === step.status).length,
-        ),
-      ]];
-    }
-
-    const fileName = `ibanga-${reportKind}-${generatedAt.slice(0, 10)}`;
-    if (format === "csv") {
-      downloadCsv(`${fileName}.csv`, headers, rows);
-      return;
-    }
-
-    const reportTitles: Record<ReportKind, string> = {
-      overview: "Marketplace summary",
-      bookings: "Booking report",
-      trucks: "Fleet report",
-      users: "User directory",
+  const names = useMemo(() => {
+    const userName = new Map(users.map((user) => [user.id, user.name]));
+    const truckById = new Map(trucks.map((truck) => [truck.id, truck]));
+    return (booking: (typeof bookings)[number]) => {
+      const truck = truckById.get(booking.truckId);
+      return {
+        importer: userName.get(booking.importerId) ?? booking.importerId,
+        owner: truck ? userName.get(truck.ownerId) ?? truck.owner?.name ?? truck.ownerId : "",
+        plate: truck?.plateNumber ?? booking.truckId,
+      };
     };
-    const pdf = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(16);
-    pdf.text(`iBanga ${reportTitles[reportKind]}`, 36, 34);
-    pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(9);
-    pdf.text(`Generated ${new Date(generatedAt).toLocaleString("en-RW")}`, 36, 51);
-    autoTable(pdf, {
-      startY: 64,
-      margin: { left: 36, right: 36, top: 64, bottom: 36 },
-      head: [headers],
-      body: rows.map((row) => row.map((value) => String(value ?? ""))),
-      styles: {
-        font: "helvetica",
-        fontSize: 7,
-        cellPadding: 4,
-        overflow: "linebreak",
-        valign: "middle",
-      },
-      headStyles: { fillColor: [0, 98, 139], textColor: 255, fontStyle: "bold" },
-      alternateRowStyles: { fillColor: [238, 242, 245] },
-      didDrawPage: ({ pageNumber }) => {
-        pdf.setFontSize(8);
-        pdf.setTextColor(77, 100, 112);
-        pdf.text(
-          `iBanga marketplace report · Page ${pageNumber} of ${pdf.getNumberOfPages()}`,
-          pdf.internal.pageSize.getWidth() - 36,
-          pdf.internal.pageSize.getHeight() - 18,
-          { align: "right" },
-        );
-      },
-    });
-    pdf.save(`${fileName}.pdf`);
+  }, [users, trucks]);
+
+  async function handleRefresh() {
+    setRefreshing(true);
+    try {
+      await refreshMarketplace();
+    } finally {
+      setRefreshing(false);
+    }
   }
+
+  function keyFigureRows() {
+    const rows: [string, string, number | null, number | null | undefined][] = [
+      ["Payment volume", CURRENCY, current.paymentVolumeRwf, previous?.paymentVolumeRwf],
+      ["Payments received", "count", current.payments, previous?.payments],
+      ["Platform commission (released)", CURRENCY, current.commissionRwf, previous?.commissionRwf],
+      ["Bookings created", "count", current.bookings, previous?.bookings],
+      ["Gross booking value", CURRENCY, current.grossBookingValueRwf, previous?.grossBookingValueRwf],
+      ["Average booking value", CURRENCY, current.averageBookingValueRwf === null ? null : Math.round(current.averageBookingValueRwf), previous?.averageBookingValueRwf === null || previous === null ? null : Math.round(previous.averageBookingValueRwf)],
+      ["Completion rate", "%", current.completionRate, previous?.completionRate],
+      ["Cancellation and rejection rate", "%", current.cancellationRate, previous?.cancellationRate],
+      ["Dispute rate", "%", current.disputeRate, previous?.disputeRate],
+      ["Disputes raised", "count", current.disputesRaised, previous?.disputesRaised],
+      ["Refund requests", "count", current.refundsRequested, previous?.refundsRequested],
+      ["Refunds approved", CURRENCY, current.refundsApprovedRwf, previous?.refundsApprovedRwf],
+      ["New users (excluding administrators)", "count", current.newUsers, previous?.newUsers],
+      ["New importers", "count", current.newImporters, previous?.newImporters],
+      ["New truck owners", "count", current.newOwners, previous?.newOwners],
+      ["New drivers", "count", current.newDrivers, previous?.newDrivers],
+      ["Trucks booked", "count", current.trucksBooked, previous?.trucksBooked],
+      ["Freight distance", "km", current.freightKm, previous?.freightKm],
+      ["Average trip distance", "km", current.averageTripKm === null ? null : Math.round(current.averageTripKm), previous?.averageTripKm === null || previous === null ? null : Math.round(previous.averageTripKm)],
+      ["Median time to owner acceptance", "hours", current.medianHoursToAccept === null ? null : Number(current.medianHoursToAccept.toFixed(2)), previous?.medianHoursToAccept === null || previous === null ? null : Number(previous.medianHoursToAccept.toFixed(2))],
+      ["Reviews received", "count", current.reviews, previous?.reviews],
+      ["Average rating", "out of 5", current.averageRating === null ? null : Number(current.averageRating.toFixed(2)), previous?.averageRating === null || previous === null ? null : Number(previous.averageRating.toFixed(2))],
+    ];
+    return rows.map(([measure, unit, now, before]) => {
+      const rounded = (value: number | null | undefined) => (value === null || value === undefined ? "" : unit === "%" ? Number(value.toFixed(1)) : value);
+      const isRate = unit === "%";
+      const delta = isRate ? pointChange(now, before) : change(now, before);
+      return [measure, unit, rounded(now), period.previous ? rounded(before) : "", delta === null || !period.previous ? "" : Number(delta.toFixed(1)), delta === null || !period.previous ? "" : isRate ? "pp" : "%"];
+    });
+  }
+
+  function buildReport(kind: ReportKind): Report {
+    const title = REPORTS.find((report) => report.kind === kind)!.label;
+    const base = { kind, title, period, preparedBy: currentUser ? `${currentUser.name} <${currentUser.email}>` : "Administrator" };
+    const share = (rows: { label: string; value: number; share: number; secondary?: number }[], valueLabel: string, secondaryLabel?: string): ReportSection["rows"] =>
+      rows.map((row) => [row.label, row.value, Number(row.share.toFixed(1)), ...(secondaryLabel ? [row.secondary ?? ""] : [])]);
+    let sections: ReportSection[] = [];
+
+    if (kind === "summary") {
+      sections = [
+        { title: "Key figures", note: "Change is (this period − previous) ÷ previous, in %. For rates it is the difference in percentage points (pp). Blank when there is no base to compare with.", columns: ["Measure", "Unit", "This period", "Previous period", "Change", "Change unit"], rows: keyFigureRows() },
+        {
+          title: "Live position",
+          note: `Current state at export time, not limited to the period.`,
+          columns: ["Measure", "Value"],
+          rows: [
+            ["Trips accepted, on the road or delivered", live.liveTrips],
+            ["Bookings awaiting owner response", live.awaitingOwner],
+            [`Money held in escrow (${CURRENCY})`, live.escrowRwf],
+            ["Open disputes", live.openDisputes],
+            ["Refund requests awaiting decision", live.pendingRefunds],
+            [`Commission available to withdraw (${CURRENCY})`, commission?.availableRwf ?? ""],
+            [`Commission earned to date (${CURRENCY})`, commission?.totalEarnedRwf ?? ""],
+            ["Trucks listed", live.trucks],
+            ["Trucks available", live.availableTrucks],
+            ["Trucks without approved documents", live.unverifiedTrucks],
+            ["Fleet capacity (tonnes)", live.fleetCapacityTons],
+            ["Users (excluding administrators)", live.users],
+            ["Suspended users", live.suspendedUsers],
+          ],
+        },
+        { title: "Bookings by status", columns: ["Status", "Bookings", "Share (%)"], rows: share(statuses, "Bookings") },
+        { title: "Booking funnel", note: "How far bookings created in the period progressed. Rejected and cancelled bookings stop at Requested.", columns: ["Stage", "Bookings", "Share of requests (%)", "Continued from previous stage (%)"], rows: stages.map((stage) => [stage.label, stage.value, Number(stage.ofFirst.toFixed(1)), Number(stage.ofPrevious.toFixed(1))]) },
+        { title: "Top corridors", columns: ["Corridor", "Bookings", "Share (%)", `Booking value (${CURRENCY})`], rows: share(routes, "Bookings", "value") },
+        { title: "Cargo types", columns: ["Cargo type", "Bookings", "Share (%)", `Booking value (${CURRENCY})`], rows: share(cargo, "Bookings", "value") },
+        { title: "Destination countries", columns: ["Country", "Bookings", "Share (%)"], rows: share(countries, "Bookings") },
+        { title: "Payment methods", columns: ["Method", `Amount (${CURRENCY})`, "Share (%)", "Payments"], rows: share(methods, "Amount", "count") },
+        { title: "Payment pipeline (all time)", columns: ["Payment status", `Amount (${CURRENCY})`, "Share (%)", "Payments"], rows: share(pipeline, "Amount", "count") },
+        { title: "Fleet by truck type", columns: ["Truck type", "Trucks", "Available", "Unavailable", "Capacity (tonnes)"], rows: fleet.map((row) => [row.label, row.total, row.available, row.unavailable, row.capacityTons]) },
+        { title: "Truck verification", columns: ["Verification", "Trucks", "Share (%)"], rows: share(verification, "Trucks") },
+        { title: "Users by role", columns: ["Role", "Users", "Share (%)", "Suspended"], rows: share(roles, "Users", "suspended") },
+        { title: "Top truck owners", columns: ["Owner", "Trucks", "Bookings", "Completion rate (%)", `Booking value (${CURRENCY})`, `Commission (${CURRENCY})`, "Rating (of 5)"], rows: owners.map((leader) => [leader.name, leader.detail, leader.bookings, leader.completionRate === null ? "" : Number(leader.completionRate.toFixed(1)), leader.valueRwf, leader.commissionRwf, leader.rating === null ? "" : Number(leader.rating.toFixed(2))]) },
+        { title: "Top importers", columns: ["Importer", "Company or location", "Bookings", "Completion rate (%)", `Booking value (${CURRENCY})`], rows: importers.map((leader) => [leader.name, leader.detail, leader.bookings, leader.completionRate === null ? "" : Number(leader.completionRate.toFixed(1)), leader.valueRwf]) },
+        {
+          title: "Operations and risk",
+          columns: ["Measure", "Value"],
+          rows: [
+            ["Active shipments", opsKpis.activeShipments],
+            ["Completed shipments", opsKpis.completedShipments],
+            ["Cancelled shipments", opsKpis.cancelledShipments],
+            ["Incidents reported", opsKpis.incidents],
+            ["Open incidents", opsKpis.openIncidents],
+            ["Accidents", opsKpis.accidents],
+            ["Insurance claims", opsKpis.insuranceClaims],
+            ["Pending settlements", opsKpis.pendingSettlementsCount],
+            [`Pending settlements (${CURRENCY})`, opsKpis.pendingSettlementsRwf],
+            ["Failed payouts", opsKpis.failedPayouts],
+            ["Reconciliation discrepancies", opsKpis.reconciliationDiscrepancies],
+            ["Pending verifications", opsKpis.pendingVerifications],
+            ["Document expiry alerts", opsKpis.documentAlerts],
+          ],
+        },
+      ];
+    } else if (kind === "bookings") {
+      sections = [{ title: "Booking register", note: `${inRange.length} bookings created in the period.`, columns: BOOKING_COLUMNS, rows: inRange.map((booking) => bookingRow(booking, names(booking))) }];
+    } else if (kind === "payments") {
+      const paid = bookings.filter((booking) => booking.payment && inPeriod(booking.payment.paidAt, period));
+      sections = [{
+        title: "Payments and commission",
+        note: `${paid.length} payments received in the period. Commission counts as platform revenue once released.`,
+        columns: ["Receipt", "Booking ID", "Paid (ISO 8601)", "Payer", "Method", "Account", "Status", `Amount (${CURRENCY})`, `Deposit (${CURRENCY})`, `Balance (${CURRENCY})`, `Commission (${CURRENCY})`, `Owner share (${CURRENCY})`, "Released (ISO 8601)", "Refunded (ISO 8601)"],
+        rows: paid.map((booking) => {
+          const payment = booking.payment!;
+          return [payment.receiptNumber, booking.id, isoStamp(payment.paidAt), payment.payerName, PAYMENT_METHOD_LABEL[payment.method] ?? payment.method, payment.accountMask, payment.status, payment.amountRwf, payment.depositRwf ?? "", payment.balanceRwf ?? "", payment.commissionRwf, payment.ownerAmountRwf, isoStamp(payment.releasedAt), isoStamp(payment.refundedAt)];
+        }),
+      }];
+    } else if (kind === "trucks") {
+      sections = [{
+        title: "Fleet register",
+        note: "Truck details are current; bookings and value are for the period.",
+        columns: ["Truck ID", "Plate number", "Type", "Category", "Capacity (tonnes)", "Owner", "Status", "Verification", "Current location", `Rate per km (${CURRENCY})`, "Delivers to", "Bookings in period", `Booking value in period (${CURRENCY})`],
+        rows: trucks.map((truck) => {
+          const list = inRange.filter((booking) => booking.truckId === truck.id);
+          return [truck.id, truck.plateNumber, truck.truckType, truck.category ?? "", truck.capacity, truck.owner?.name ?? users.find((user) => user.id === truck.ownerId)?.name ?? truck.ownerId, truck.status, truck.verification ?? "NOT_SUBMITTED", truck.currentLocation, truck.pricePerKmRwf ?? "", (truck.destinations ?? []).join("; "), list.length, list.reduce((total, booking) => total + (booking.agreedPriceRwf ?? 0), 0)];
+        }),
+      }];
+    } else if (kind === "users") {
+      sections = [{
+        title: "User directory",
+        note: "All accounts. Booking counts are for the period (as importer, or on the owner's trucks).",
+        columns: ["User ID", "Name", "Email", "Phone", "Role", "Status", "Location", "Company", "Registered (ISO 8601)", "Bookings in period"],
+        rows: users.map((user) => {
+          const ownTrucks = new Set(trucks.filter((truck) => truck.ownerId === user.id).map((truck) => truck.id));
+          const count = inRange.filter((booking) => booking.importerId === user.id || ownTrucks.has(booking.truckId)).length;
+          return [user.id, user.name, user.email, user.phone, ROLE_LABEL[user.role], user.active === false ? "Suspended" : "Active", user.location, user.company ?? "", isoStamp(user.createdAt), count];
+        }),
+      }];
+    } else if (kind === "owners") {
+      const all = topOwners(input, inRange, Number.MAX_SAFE_INTEGER);
+      sections = [{ title: "Truck owner performance", columns: ["Owner", "Trucks", "Bookings", "Completed", "Completion rate (%)", `Booking value (${CURRENCY})`, `Commission (${CURRENCY})`, "Rating (of 5)"], rows: all.map((leader) => [leader.name, leader.detail, leader.bookings, leader.completed, leader.completionRate === null ? "" : Number(leader.completionRate.toFixed(1)), leader.valueRwf, leader.commissionRwf, leader.rating === null ? "" : Number(leader.rating.toFixed(2))]) }];
+    } else if (kind === "corridors") {
+      sections = [
+        { title: "Corridors", columns: ["Corridor", "Bookings", "Share (%)", `Booking value (${CURRENCY})`], rows: share(corridors(inRange, Number.MAX_SAFE_INTEGER), "Bookings", "value") },
+        { title: "Destination countries", columns: ["Country", "Bookings", "Share (%)"], rows: share(destinationCountries(inRange, Number.MAX_SAFE_INTEGER), "Bookings") },
+      ];
+    } else if (kind === "disputes") {
+      const list = disputes.filter((dispute) => inPeriod(dispute.createdAt, period));
+      sections = [{
+        title: "Disputes",
+        columns: ["Dispute ID", "Booking ID", "Raised by", "Raised (ISO 8601)", "Status", "Reason", "Resolved (ISO 8601)", "Days to resolve", "Resolution notes"],
+        rows: list.map((dispute) => [dispute.id, dispute.bookingId, users.find((user) => user.id === dispute.raisedBy)?.name ?? dispute.raisedBy, isoStamp(dispute.createdAt), dispute.status, dispute.reason, isoStamp(dispute.resolvedAt), dispute.resolvedAt ? Number(((new Date(dispute.resolvedAt).getTime() - new Date(dispute.createdAt).getTime()) / 86_400_000).toFixed(1)) : "", dispute.resolutionNotes]),
+      }];
+    } else {
+      const list = refunds.filter((refund) => inPeriod(refund.createdAt, period));
+      sections = [{
+        title: "Refunds",
+        columns: ["Refund ID", "Booking ID", "Importer", "Requested (ISO 8601)", "Reason", "Status", `Requested (${CURRENCY})`, `Approved (${CURRENCY})`, "Refund to", "Payout", "Decided (ISO 8601)"],
+        rows: list.map((refund) => [refund.ref ?? refund.id, refund.bookingId, users.find((user) => user.id === refund.importerId)?.name ?? refund.importerId, isoStamp(refund.createdAt), refund.reason, refund.status, refund.amountRwf, refund.status === "APPROVED" ? refund.approvedAmountRwf ?? refund.amountRwf : "", refund.refundTo, refund.payoutState ?? "", isoStamp(refund.resolvedAt)]),
+      }];
+    }
+    return { ...base, sections };
+  }
+
+  function exportReport(format: "csv" | "xls" | "pdf") {
+    const report = buildReport(reportKind);
+    if (format === "csv") downloadCsv(report);
+    else if (format === "xls") downloadExcel(report);
+    else downloadPdf(report);
+  }
+
+  const selectedReport = REPORTS.find((report) => report.kind === reportKind)!;
+  const documentsToCheck = bookings.filter((booking) => booking.status === "ACCEPTED").reduce((sum, booking) => sum + pendingDocuments(booking).length, 0);
+  const driversToApprove = ops.drivers.filter((driver) => driver.verification === "PENDING").length;
+  const approvalsWaiting = documentsToCheck + driversToApprove;
+  const attention = live.openDisputes + live.pendingRefunds + opsKpis.failedPayouts + opsKpis.reconciliationDiscrepancies + approvalsWaiting;
 
   return (
     <RequireAuth role="ADMIN">
@@ -396,490 +400,309 @@ export default function AdminHome() {
         <DashboardWelcomeCard
           title={`Hello, ${firstName}.`}
           description={
-            openDisputes
-              ? "Disputes are waiting for a decision. Resolve them to keep the marketplace fair."
-              : "No open disputes. Keep an eye on payments, trucks and bookings from here."
+            attention
+              ? `${fmt.int(attention)} ${attention === 1 ? "item needs" : "items need"} a decision: approvals, disputes, refunds, failed payouts or reconciliation issues.`
+              : "Nothing is waiting for a decision. Platform performance for the selected period is below."
           }
           actions={
             <>
-              <Link
-                href="/dashboard/admin/disputes"
-                className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-brand-dark transition hover:bg-brand-soft"
-              >
+              <Link href="/dashboard/admin/approvals" className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-brand-dark transition hover:bg-brand-soft">
+                Approvals
+                {approvalsWaiting ? <span className="rounded-full bg-warn px-2 py-0.5 text-xs font-bold text-white">{approvalsWaiting}</span> : null}
+              </Link>
+              <Link href="/dashboard/admin/disputes?status=OPEN" className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-brand-dark transition hover:bg-brand-soft">
                 Review disputes
-                {openDisputes ? (
-                  <span className="rounded-full bg-brand px-2 py-0.5 text-xs font-bold text-white">{openDisputes}</span>
-                ) : null}
+                {live.openDisputes ? <span className="rounded-full bg-brand px-2 py-0.5 text-xs font-bold text-white">{live.openDisputes}</span> : null}
               </Link>
-              <Link
-                href="/dashboard/admin/payments"
-                className="inline-flex items-center gap-2 rounded-lg bg-white/10 px-4 py-2.5 text-sm font-semibold text-white ring-1 ring-white/25 transition hover:bg-white/15"
-              >
-                Payments
-              </Link>
+              <a href="#reports" className="inline-flex items-center gap-2 rounded-lg bg-white/10 px-4 py-2.5 text-sm font-semibold text-white ring-1 ring-white/25 transition hover:bg-white/15">
+                Generate a report
+              </a>
             </>
           }
-          metric={String(liveTrips)}
+          metric={fmt.int(live.liveTrips)}
           metricLabel="trips in motion"
         />
 
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard
-            label="Commission available"
-            value={commission ? `RWF ${commission.availableRwf.toLocaleString("en-RW")}` : "—"}
-            hint={commission ? `Earned RWF ${commission.totalEarnedRwf.toLocaleString("en-RW")}` : "Loading"}
-            icon={
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 2v20M17 5.5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-              </svg>
-            }
-            accent="brand"
-            href="/dashboard/admin/payments"
-          />
-          <StatCard
-            label="Total payments"
-            value={`RWF ${totalPaymentsAmount.toLocaleString("en-RW")}`}
-            hint={`${totalPayments} payments · commission RWF ${earnedCommission.toLocaleString("en-RW")}`}
-            icon={
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
-                <path d="M2.5 9.5h19M6 15h4" />
-              </svg>
-            }
-            accent="accent"
-            href="/dashboard/admin/payments"
-          />
-          <StatCard
-            label="Users"
-            value={userCount ?? "—"}
-            hint={userCountError ? "Could not load" : userCount === null ? "Loading" : "All accounts"}
-            icon={
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="9" cy="8" r="3.5" />
-                <path d="M3 20a6 6 0 0 1 12 0" />
-                <path d="M16 5.2a3.5 3.5 0 0 1 0 5.6M17 14.5a6 6 0 0 1 4 5.5" />
-              </svg>
-            }
-            accent="brand"
-            href="/dashboard/admin/users"
-          />
-          <StatCard
-            label="Open disputes"
-            value={openDisputes}
-            hint="Needs review"
-            icon={
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 3 2.5 20h19L12 3Z" />
-                <path d="M12 9.5V14" />
-                <path d="M12 17.5h.01" />
-              </svg>
-            }
-            accent="warn"
-            href="/dashboard/admin/disputes?status=OPEN"
-          />
-          <StatCard label="Trucks" value={trucks.length} hint={`${availableTrucks} available`} accent="good" href="/dashboard/admin/trucks" />
-          <StatCard label="Bookings" value={bookings.length} hint="All marketplace requests" accent="accent" href="/dashboard/admin/bookings" />
-          <StatCard label="Active trips" value={liveTrips} hint="Accepted, moving or delivered" accent="brand" href="/dashboard/admin/bookings?status=ACCEPTED,IN_PROGRESS,DELIVERED" />
-          <StatCard label="Commission earned" value={`RWF ${earnedCommission.toLocaleString("en-RW")}`} hint="Released platform fees · 6%" accent="good" href="/dashboard/admin/payments?status=RELEASED" />
-        </div>
+        {approvalsWaiting ? (
+          <Link
+            href="/dashboard/admin/approvals"
+            className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warn/30 bg-warn-soft px-4 py-3 transition hover:border-warn/50"
+          >
+            <span className="text-sm text-navy">
+              <strong className="font-semibold">Waiting for your approval:</strong>{" "}
+              {[
+                documentsToCheck ? `${fmt.int(documentsToCheck)} booking ${documentsToCheck === 1 ? "document" : "documents"} (trips cannot start until checked)` : "",
+                driversToApprove ? `${fmt.int(driversToApprove)} ${driversToApprove === 1 ? "driver" : "drivers"}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+            <span className="text-sm font-semibold text-brand-dark">Review now →</span>
+          </Link>
+        ) : null}
 
-        <div className="mt-6 grid gap-4 lg:grid-cols-2">
-          <StatusBars
-            title="Marketplace workload"
-            caption="Cases, trips, held payments and fleet availability."
-            items={[
-              { label: "Disputes to review", value: openDisputes, tone: "warn" },
-              { label: "Trips on the road", value: liveTrips, tone: "accent" },
-              { label: "Payments held", value: heldPayments, tone: "brand" },
-              { label: "Trucks available", value: availableTrucks, tone: "good" },
-            ]}
-          />
-          <section className="rounded-2xl border border-line bg-card p-5 shadow-soft">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold text-navy">Open disputes</h2>
-              <Link href="/dashboard/admin/disputes" className="text-sm font-semibold text-brand">View all</Link>
-            </div>
-            <ul className="mt-4 space-y-3">
-              {openDisputeList.length === 0 ? (
-                <li className="text-sm text-muted">No disputes need your attention.</li>
-              ) : openDisputeList.slice(0, 4).map((dispute) => {
-                const booking = bookings.find((item) => item.id === dispute.bookingId);
-                return (
-                  <li key={dispute.id}>
-                    <Link href={`/dashboard/admin/bookings/${dispute.bookingId}`} className="font-semibold text-navy hover:text-brand">
-                      {booking ? `${booking.pickupLocation} to ${booking.destination}` : dispute.bookingId}
-                    </Link>
-                    <p className="truncate text-sm text-muted">{dispute.reason}</p>
-                  </li>
-                );
-              })}
-            </ul>
-            <p className="mt-4 text-sm text-muted">
-              {trucks.length} trucks · {bookings.length} bookings across the marketplace.
-            </p>
-          </section>
-        </div>
-
-        <section className="mt-8">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 className="font-display text-xl tracking-tight text-navy">Marketplace analytics</h2>
-              <p className="mt-1 text-sm text-muted">
-                Trends and fleet availability from stored marketplace records.
-              </p>
-            </div>
-            <span className="text-xs font-medium text-muted">Updated from live data</span>
-          </div>
-
-          <div className="mt-4 grid gap-4 xl:grid-cols-2">
-            <article className="min-w-0 rounded-2xl border border-line bg-card p-5 shadow-soft sm:p-6">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h3 className="font-display text-lg text-navy">Booking activity</h3>
-                  <p className="mt-1 text-sm text-muted">New bookings created each month</p>
-                </div>
-                <span className="rounded-lg bg-brand-soft px-3 py-1.5 text-xs font-semibold text-brand-dark">
-                  Last 6 months
-                </span>
-              </div>
-              <svg
-                className="mt-5 h-52 w-full overflow-visible"
-                viewBox="0 0 620 190"
-                role="img"
-                aria-label={`Monthly booking activity: ${monthlyBookings.map((month) => `${month.label} ${month.count}`).join(", ")}`}
-                preserveAspectRatio="none"
-              >
-                {[40, 103, 166].map((y) => (
-                  <line
-                    key={y}
-                    x1="44"
-                    x2="596"
-                    y1={y}
-                    y2={y}
-                    stroke="#d5e0e7"
-                    strokeDasharray={y === 166 ? undefined : "4 5"}
-                  />
-                ))}
-                <text x="8" y="44" fill="#4d6470" fontSize="11">
-                  {maxMonthlyBookings}
-                </text>
-                <text x="8" y="107" fill="#4d6470" fontSize="11">
-                  {Math.ceil(maxMonthlyBookings / 2)}
-                </text>
-                <text x="8" y="170" fill="#4d6470" fontSize="11">0</text>
-                <path d={bookingAreaPath} fill="#e5f2f7" />
-                <path
-                  d={bookingLinePath}
-                  fill="none"
-                  stroke="#00628b"
-                  strokeWidth="3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                {chartPoints.map((point) => (
-                  <circle
-                    key={point.label}
-                    cx={point.x}
-                    cy={point.y}
-                    r="4.5"
-                    fill="#ffffff"
-                    stroke="#00628b"
-                    strokeWidth="3"
-                  >
-                    <title>{`${point.label}: ${point.count} bookings`}</title>
-                  </circle>
-                ))}
-              </svg>
-              <div className="ml-11 mt-1 grid grid-cols-6 text-center text-xs font-medium text-muted">
-                {monthlyBookings.map((month) => (
-                  <span key={month.label}>{month.label}</span>
-                ))}
-              </div>
-            </article>
-
-            <article className="rounded-2xl border border-line bg-card p-5 shadow-soft sm:p-6">
-              <div>
-                <h3 className="font-display text-lg text-navy">Fleet availability</h3>
-                <p className="mt-1 text-sm text-muted">Current truck status across the fleet</p>
-              </div>
-              <div
-                className="mt-6 flex h-3 overflow-hidden rounded-full bg-line"
-                role="img"
-                aria-label={`${availableTrucks} available and ${trucks.length - availableTrucks} unavailable trucks`}
-              >
-                <span
-                  className="bg-brand transition-all"
-                  style={{ width: `${trucks.length ? (availableTrucks / trucks.length) * 100 : 0}%` }}
-                />
-                <span
-                  className="bg-brand/25 transition-all"
-                  style={{ width: `${trucks.length ? ((trucks.length - availableTrucks) / trucks.length) * 100 : 0}%` }}
-                />
-              </div>
-              <div className="mt-6 space-y-5">
-                {[
-                  { label: "Available", count: availableTrucks, color: "bg-brand" },
-                  { label: "Unavailable", count: trucks.length - availableTrucks, color: "bg-brand/25" },
-                ].map((item) => (
-                  <div key={item.label}>
-                    <div className="flex items-center justify-between gap-3 text-sm">
-                      <span className="flex items-center gap-2 font-medium text-navy">
-                        <span className={`h-2.5 w-2.5 rounded-full ${item.color}`} />
-                        {item.label}
-                      </span>
-                      <span className="tabular-nums text-muted">{item.count} trucks</span>
-                    </div>
-                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-line">
-                      <span
-                        className={`block h-full rounded-full ${item.color}`}
-                        style={{ width: `${trucks.length ? (item.count / trucks.length) * 100 : 0}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-              {!trucks.length ? (
-                <p className="mt-5 text-sm text-muted">No trucks have been recorded yet.</p>
-              ) : null}
-            </article>
-
-            <article className="min-w-0 rounded-2xl border border-line bg-card p-5 shadow-soft sm:p-6">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h3 className="font-display text-lg text-navy">Commission earned</h3>
-                  <p className="mt-1 text-sm text-muted">Released booking commissions by month</p>
-                </div>
-                <span className="rounded-lg bg-brand-soft px-3 py-1.5 text-xs font-semibold text-brand-dark">
-                  {commission
-                    ? `Total ${new Intl.NumberFormat("en-RW", { notation: "compact", maximumFractionDigits: 1 }).format(commission.totalEarnedRwf)} RWF`
-                    : "Loading total"}
-                </span>
-              </div>
-              <div
-                className="mt-5 grid grid-cols-6 gap-2"
-                role="img"
-                aria-label={`Released commission by month: ${monthlyCommissions.map((month) => `${month.label} ${month.totalRwf} Rwandan francs`).join(", ")}`}
-              >
-                {monthlyCommissions.map((month) => {
-                  const compactAmount = new Intl.NumberFormat("en-RW", {
-                    notation: "compact",
-                    maximumFractionDigits: 1,
-                  }).format(month.totalRwf);
-                  return (
-                    <div key={month.label} className="flex min-w-0 flex-col items-center gap-2 text-center">
-                      <span className="h-4 max-w-full truncate text-[10px] font-medium tabular-nums text-muted">
-                        {compactAmount}
-                      </span>
-                      <div className="flex h-32 w-full items-end rounded-lg bg-background px-1.5">
-                        <span
-                          className="block w-full rounded-t-md bg-brand transition-all"
-                          style={{ height: `${month.totalRwf ? Math.max(4, (month.totalRwf / maxMonthlyCommission) * 100) : 1}%` }}
-                          title={`${month.label}: RWF ${month.totalRwf.toLocaleString("en-RW")}`}
-                        />
-                      </div>
-                      <span className="text-xs font-medium text-muted">{month.label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-              {!commission ? (
-                <p className="mt-4 text-sm text-muted">
-                  Loading commission history…
-                </p>
-              ) : !monthlyCommissions.some((month) => month.totalRwf > 0) ? (
-                <p className="mt-4 text-sm text-muted">
-                  No released commissions in the last six months.
-                </p>
-              ) : null}
-            </article>
-
-            <article className="min-w-0 rounded-2xl border border-line bg-card p-5 shadow-soft sm:p-6">
-              <div>
-                <h3 className="font-display text-lg text-navy">User registrations</h3>
-                <p className="mt-1 text-sm text-muted">New accounts by role and month</p>
-              </div>
-              <div className="mt-5 flex flex-wrap gap-x-4 gap-y-2 text-xs font-medium text-muted">
-                {registrationSeries.map((series) => (
-                  <span key={series.key} className="inline-flex items-center gap-2">
-                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: series.color }} />
-                    {series.label}
-                  </span>
-                ))}
-              </div>
-              <svg
-                className="mt-4 h-52 w-full overflow-visible"
-                viewBox="0 0 620 190"
-                role="img"
-                aria-label={`Monthly registrations by role: ${monthlyUserRegistrations.map((month) => `${month.label}: ${month.IMPORTER} importers, ${month.TRUCK_OWNER} truck owners, ${month.DRIVER} drivers, ${month.ADMIN} admins`).join("; ")}`}
-                preserveAspectRatio="none"
-              >
-                {[40, 103, 166].map((y) => (
-                  <line
-                    key={y}
-                    x1="44"
-                    x2="596"
-                    y1={y}
-                    y2={y}
-                    stroke="#d5e0e7"
-                    strokeDasharray={y === 166 ? undefined : "4 5"}
-                  />
-                ))}
-                <text x="8" y="44" fill="#4d6470" fontSize="11">
-                  {maxRegistrations}
-                </text>
-                <text x="8" y="107" fill="#4d6470" fontSize="11">
-                  {Math.ceil(maxRegistrations / 2)}
-                </text>
-                <text x="8" y="170" fill="#4d6470" fontSize="11">0</text>
-                {registrationLines.map((series) => (
-                  <g key={series.key}>
-                    <path
-                      d={series.points
-                        .map((point, index) => `${index === 0 ? "M" : "L"}${point.x},${point.y}`)
-                        .join(" ")}
-                      fill="none"
-                      stroke={series.color}
-                      strokeWidth="3"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    {series.points.map((point) => (
-                      <circle
-                        key={`${series.key}-${point.label}`}
-                        cx={point.x}
-                        cy={point.y}
-                        r="4"
-                        fill="#ffffff"
-                        stroke={series.color}
-                        strokeWidth="3"
-                      >
-                        <title>{`${point.label}: ${point.value} ${series.label.toLowerCase()}`}</title>
-                      </circle>
-                    ))}
-                  </g>
-                ))}
-              </svg>
-              <div className="ml-11 mt-1 grid grid-cols-6 text-center text-xs font-medium text-muted">
-                {monthlyUserRegistrations.map((month) => (
-                  <span key={month.label}>{month.label}</span>
-                ))}
-              </div>
-              {!users.length ? (
-                <p className="mt-4 text-sm text-muted">
-                  {userCountError
-                    ? "User registration data could not be loaded."
-                    : userCount === null
-                      ? "Loading registration data…"
-                      : "No user registrations have been recorded yet."}
-                </p>
-              ) : null}
-            </article>
-
-            <article className="min-w-0 rounded-2xl border border-line bg-card p-5 shadow-soft sm:p-6">
-              <div>
-                <h3 className="font-display text-lg text-navy">Bookings by status</h3>
-                <p className="mt-1 text-sm text-muted">Where every freight request sits today</p>
-              </div>
-              <div className="mt-5 flex flex-col items-center gap-6 sm:flex-row sm:justify-center">
-                <svg
-                  className="h-44 w-44 shrink-0"
-                  viewBox="0 0 140 140"
-                  role="img"
-                  aria-label={`Bookings by status: ${statusSlices.map((slice) => `${slice.label} ${slice.count}`).join(", ")}`}
+        {/* Period selector */}
+        <div className="sticky top-0 z-20 -mx-4 mt-5 border-b border-line bg-background/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div role="radiogroup" aria-label="Reporting period" className="inline-flex flex-wrap rounded-lg border border-line bg-card p-1 shadow-soft">
+              {PERIOD_OPTIONS.map((option) => (
+                <button
+                  key={option.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={periodKey === option.key}
+                  title={option.label}
+                  onClick={() => setPeriodKey(option.key)}
+                  className={`rounded-md px-3 py-1.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand ${periodKey === option.key ? "bg-brand text-white" : "text-muted hover:text-navy"}`}
                 >
-                  <circle cx="70" cy="70" r={donutRadius} fill="none" stroke="#eef4f7" strokeWidth="20" />
-                  {donutSlices.map((slice) => (
-                    <circle
-                      key={slice.status}
-                      cx="70"
-                      cy="70"
-                      r={donutRadius}
-                      fill="none"
-                      stroke={slice.color}
-                      strokeWidth="20"
-                      strokeDasharray={`${slice.dash} ${donutCircumference - slice.dash}`}
-                      strokeDashoffset={-slice.offset}
-                      transform="rotate(-90 70 70)"
-                    >
-                      <title>{`${slice.label}: ${slice.count}`}</title>
-                    </circle>
-                  ))}
-                  <text x="70" y="66" textAnchor="middle" fill="#122832" fontSize="24" fontWeight="700">
-                    {bookings.length}
-                  </text>
-                  <text x="70" y="84" textAnchor="middle" fill="#4d6470" fontSize="10">
-                    bookings
-                  </text>
-                </svg>
-                <ul className="w-full space-y-2.5">
-                  {statusSlices.map((slice) => (
-                    <li key={slice.status} className="flex items-center justify-between gap-3 text-sm">
-                      <span className="flex items-center gap-2 font-medium text-navy">
-                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: slice.color }} />
-                        {slice.label}
-                      </span>
-                      <span className="tabular-nums text-muted">{slice.count}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              {!bookings.length ? (
-                <p className="mt-4 text-sm text-muted">No bookings have been recorded yet.</p>
-              ) : null}
-            </article>
-          </div>
-        </section>
-
-        <section className="mt-8 rounded-2xl border border-line bg-card p-5 shadow-soft sm:p-6">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <h2 className="font-display text-xl tracking-tight text-navy">Generate a report</h2>
-              <p className="mt-1 text-sm text-muted">
-                Export current marketplace records as a spreadsheet-ready CSV.
-              </p>
+                  {option.short}
+                </button>
+              ))}
             </div>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <label className="sr-only" htmlFor="report-kind">Report type</label>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+              <span><span className="font-semibold text-navy">{periodText}</span></span>
+              {period.previous ? <span>Compared with {isoInterval(period.previous)}</span> : <span>No comparison for all time</span>}
+              <span>{TIME_ZONE_LABEL} · {CURRENCY}</span>
+              <button
+                type="button"
+                onClick={handleRefresh}
+                disabled={refreshing}
+                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2.5 py-1 font-semibold text-navy transition hover:border-brand/40 disabled:opacity-60"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={refreshing ? "animate-spin" : ""}>
+                  <path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5" />
+                </svg>
+                {refreshing ? "Refreshing…" : "Refresh"}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Live position */}
+        <SectionHeading id="live" title="Live position" description="Current state of the marketplace right now, independent of the period." />
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+          <LiveFigure label="Trips in motion" value={fmt.int(live.liveTrips)} detail={`${fmt.int(live.inTransit)} on the road`} href="/dashboard/admin/bookings?status=ACCEPTED,IN_PROGRESS,DELIVERED" />
+          <LiveFigure label="Awaiting owner" value={fmt.int(live.awaitingOwner)} detail="Pending booking requests" href="/dashboard/admin/bookings?status=PENDING" tone={live.awaitingOwner ? "warn" : "neutral"} />
+          <LiveFigure label="Held in escrow" value={fmt.rwfCompact(live.escrowRwf)} detail={`${fmt.int(live.escrowCount)} payments`} href="/dashboard/admin/payments?status=HELD" />
+          <LiveFigure label="Open disputes" value={fmt.int(live.openDisputes)} detail="Need a decision" href="/dashboard/admin/disputes?status=OPEN" tone={live.openDisputes ? "bad" : "neutral"} />
+          <LiveFigure label="Refund requests" value={fmt.int(live.pendingRefunds)} detail={fmt.rwfCompact(live.pendingRefundsRwf)} href="/dashboard/admin/refunds" tone={live.pendingRefunds ? "warn" : "neutral"} />
+          <LiveFigure label="Commission available" value={commission ? fmt.rwfCompact(commission.availableRwf) : "—"} detail={commission ? `${fmt.rwfCompact(commission.totalEarnedRwf)} earned to date` : "Loading"} href="/dashboard/admin/payments?status=RELEASED" />
+        </div>
+
+        {/* Headline figures */}
+        <SectionHeading id="performance" title="Performance" description={`Headline figures for ${period.label.toLowerCase()}${period.previous ? ", with change against the previous period of equal length" : ""}.`} />
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <KpiTile label="Payment volume" value={fmt.rwf(current.paymentVolumeRwf)} delta={change(current.paymentVolumeRwf, previous?.paymentVolumeRwf)} comparisonLabel={comparison} hint={`${fmt.int(current.payments)} payments received`} spark={spark(paymentSeries)} href="/dashboard/admin/payments" />
+          <KpiTile label="Platform commission" value={fmt.rwf(current.commissionRwf)} delta={change(current.commissionRwf, previous?.commissionRwf)} comparisonLabel={comparison} hint="Released payments · 6% fee" spark={spark(commissionSeries)} href="/dashboard/admin/payments?status=RELEASED" />
+          <KpiTile label="Bookings created" value={fmt.int(current.bookings)} delta={change(current.bookings, previous?.bookings)} comparisonLabel={comparison} hint={`${fmt.int(current.trucksBooked)} trucks booked`} spark={spark(bookingSeries)} href="/dashboard/admin/bookings" />
+          <KpiTile label="Average booking value" value={current.averageBookingValueRwf === null ? "—" : fmt.rwf(current.averageBookingValueRwf)} delta={change(current.averageBookingValueRwf, previous?.averageBookingValueRwf)} comparisonLabel={comparison} hint={`${fmt.rwfCompact(current.grossBookingValueRwf)} gross value`} />
+          <KpiTile label="Completion rate" value={fmt.pct(current.completionRate)} delta={pointChange(current.completionRate, previous?.completionRate)} deltaUnit=" pp" comparisonLabel={comparison} hint={`${fmt.int(current.completed)} completed`} />
+          <KpiTile label="Cancellation rate" value={fmt.pct(current.cancellationRate)} delta={pointChange(current.cancellationRate, previous?.cancellationRate)} deltaUnit=" pp" higherIsBetter={false} comparisonLabel={comparison} hint={`${fmt.int(current.cancelled)} cancelled or rejected`} />
+          <KpiTile label="Dispute rate" value={fmt.pct(current.disputeRate)} delta={pointChange(current.disputeRate, previous?.disputeRate)} deltaUnit=" pp" higherIsBetter={false} comparisonLabel={comparison} hint={`${fmt.int(current.disputesRaised)} disputes raised`} href="/dashboard/admin/disputes" />
+          <KpiTile label="New users" value={fmt.int(current.newUsers)} delta={change(current.newUsers, previous?.newUsers)} comparisonLabel={comparison} hint={`${current.newImporters} importers · ${current.newOwners} owners · ${current.newDrivers} drivers`} spark={spark(userSeries)} href="/dashboard/admin/users" />
+          <KpiTile label="Freight distance" value={fmt.km(current.freightKm)} delta={change(current.freightKm, previous?.freightKm)} comparisonLabel={comparison} hint={`Average trip ${fmt.km(current.averageTripKm)}`} />
+          <KpiTile label="Time to acceptance" value={fmt.hours(current.medianHoursToAccept)} delta={change(current.medianHoursToAccept, previous?.medianHoursToAccept)} higherIsBetter={false} comparisonLabel={comparison} hint="Median, request → owner accepts" />
+          <KpiTile label="Refunds approved" value={fmt.rwf(current.refundsApprovedRwf)} delta={change(current.refundsApprovedRwf, previous?.refundsApprovedRwf)} higherIsBetter={false} comparisonLabel={comparison} hint={`${fmt.int(current.refundsRequested)} requests`} href="/dashboard/admin/refunds" />
+          <KpiTile label="Average rating" value={current.averageRating === null ? "—" : `${current.averageRating.toFixed(2)} / 5`} delta={change(current.averageRating, previous?.averageRating)} comparisonLabel={comparison} hint={`${fmt.int(current.reviews)} reviews`} />
+        </div>
+
+        {/* Revenue & demand */}
+        <SectionHeading id="revenue" title="Revenue and demand" description={`Money and bookings over time, ${granularityText}.`} />
+        <div className="grid gap-4 xl:grid-cols-3">
+          <ChartCard
+            className="xl:col-span-2"
+            title="Payment volume"
+            subtitle={`Payments received, ${CURRENCY}, ${granularityText}`}
+            badge={fmt.rwfCompact(current.paymentVolumeRwf)}
+            table={seriesTable(paymentSeries, CURRENCY)}
+            footnote="Counts every payment past checkout: funded, held, released or refunded."
+            href="/dashboard/admin/payments"
+          >
+            <TrendChart points={paymentSeries} format={fmt.rwf} yTitle={CURRENCY} summary={`Payment volume ${periodText}: total ${fmt.rwf(current.paymentVolumeRwf)}.`} />
+          </ChartCard>
+          <ChartCard title="Platform commission" subtitle={`Released commission, ${CURRENCY}, ${granularityText}`} badge={fmt.rwfCompact(current.commissionRwf)} table={seriesTable(commissionSeries, CURRENCY)} footnote="Revenue is recognised when escrow is released to the owner.">
+            <ColumnChart points={commissionSeries} format={fmt.rwf} yTitle={CURRENCY} summary={`Commission ${periodText}: total ${fmt.rwf(current.commissionRwf)}.`} />
+          </ChartCard>
+          <ChartCard className="xl:col-span-2" title="Bookings created" subtitle={`New booking requests, ${granularityText}`} badge={`${fmt.int(current.bookings)} bookings`} table={seriesTable(bookingSeries, "bookings")} href="/dashboard/admin/bookings">
+            <TrendChart points={bookingSeries} format={(value) => `${fmt.int(value)} bookings`} yTitle="Bookings" summary={`Bookings created ${periodText}: ${current.bookings}.`} />
+          </ChartCard>
+          <ChartCard title="Booking funnel" subtitle="How far this period's bookings progressed" table={{ columns: ["Stage", "Bookings", "Of requests", "Continued"], rows: stages.map((stage) => [stage.label, fmt.int(stage.value), fmt.pct(stage.ofFirst), fmt.pct(stage.ofPrevious)]) }} footnote="Rejected and cancelled bookings stop at Requested.">
+            <Funnel stages={stages} empty="No bookings in this period." />
+          </ChartCard>
+        </div>
+
+        {/* Bookings mix */}
+        <SectionHeading id="bookings" title="Bookings" description="What is being moved, where, and when. Bookings created in the period." />
+        <div className="grid gap-4 lg:grid-cols-2">
+          <ChartCard title="Bookings by status" subtitle="Where each booking stands today" table={{ columns: ["Status", "Bookings", "Share"], rows: statuses.map((item) => [item.label, fmt.int(item.value), fmt.pct(item.share)]) }} href="/dashboard/admin/bookings">
+            <RankedBars items={[...statuses].sort((a, b) => b.value - a.value)} format={fmt.int} empty="No bookings in this period." />
+          </ChartCard>
+          <ChartCard title="Top corridors" subtitle={`Bookings per pickup → destination, with booking value in ${CURRENCY}`} table={{ columns: ["Corridor", "Bookings", "Share", `Value (${CURRENCY})`], rows: routes.map((item) => [item.label, fmt.int(item.value), fmt.pct(item.share), fmt.int(item.secondary ?? 0)]) }}>
+            <RankedBars items={routes} format={fmt.int} secondary={(item) => fmt.rwfCompact(item.secondary ?? 0)} empty="No bookings in this period." />
+          </ChartCard>
+          <ChartCard title="Cargo types" subtitle={`Bookings per cargo type, with booking value in ${CURRENCY}`} table={{ columns: ["Cargo type", "Bookings", "Share", `Value (${CURRENCY})`], rows: cargo.map((item) => [item.label, fmt.int(item.value), fmt.pct(item.share), fmt.int(item.secondary ?? 0)]) }}>
+            <RankedBars items={cargo} format={fmt.int} secondary={(item) => fmt.rwfCompact(item.secondary ?? 0)} empty="No bookings in this period." />
+          </ChartCard>
+          <ChartCard title="Destination countries" subtitle="Bookings per destination country" table={{ columns: ["Country", "Bookings", "Share"], rows: countries.map((item) => [item.label, fmt.int(item.value), fmt.pct(item.share)]) }}>
+            <RankedBars items={countries} format={fmt.int} empty="No bookings in this period." />
+          </ChartCard>
+          <ChartCard
+            className="lg:col-span-2"
+            title="When bookings arrive"
+            subtitle={`Bookings created by weekday and hour, ${TIME_ZONE_LABEL}`}
+            table={{ columns: ["Weekday", ...Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, "0")}h`)], rows: heat.map((row, day) => [["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][day], ...row]) }}
+            footnote="Darker cells mean more bookings. Use it to plan support and verification staffing."
+          >
+            <Heatmap matrix={heat} unit="bookings" empty="No bookings in this period." />
+          </ChartCard>
+        </div>
+
+        {/* Payments */}
+        <SectionHeading id="payments" title="Payments" description="How importers pay and where money sits in escrow." />
+        <div className="grid gap-4 lg:grid-cols-2">
+          <ChartCard title="Payment methods" subtitle={`Amount received per method in the period, ${CURRENCY}`} table={{ columns: ["Method", `Amount (${CURRENCY})`, "Share", "Payments"], rows: methods.map((item) => [item.label, fmt.int(item.value), fmt.pct(item.share), fmt.int(item.secondary ?? 0)]) }} href="/dashboard/admin/payments">
+            <RankedBars items={methods} format={fmt.rwfCompact} secondary={(item) => `${fmt.int(item.secondary ?? 0)} payments`} empty="No payments in this period." />
+          </ChartCard>
+          <ChartCard title="Payment pipeline" subtitle={`All payments by escrow status, ${CURRENCY} (all time)`} table={{ columns: ["Status", `Amount (${CURRENCY})`, "Share", "Payments"], rows: pipeline.map((item) => [item.label, fmt.int(item.value), fmt.pct(item.share), fmt.int(item.secondary ?? 0)]) }} href="/dashboard/admin/payments">
+            <RankedBars items={pipeline} format={fmt.rwfCompact} secondary={(item) => `${fmt.int(item.secondary ?? 0)} payments`} empty="No payments recorded yet." />
+          </ChartCard>
+        </div>
+
+        {/* Fleet */}
+        <SectionHeading id="fleet" title="Fleet" description="Current trucks: availability, verification and capacity." />
+        <div className="grid gap-4 lg:grid-cols-3">
+          <ChartCard title="Availability" subtitle={`${fmt.int(live.trucks)} trucks · ${fmt.int(live.fleetCapacityTons)} t total capacity`} href="/dashboard/admin/trucks">
+            <ShareBar parts={[{ label: "Available", value: live.availableTrucks }, { label: "Unavailable", value: live.trucks - live.availableTrucks }]} total={live.trucks} unit="trucks" />
+            <div className="mt-6">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Document verification</p>
+              <RankedBars items={verification} format={fmt.int} empty="No trucks listed yet." />
+            </div>
+          </ChartCard>
+          <ChartCard title="Fleet by truck type" subtitle="Available out of total, per type" table={{ columns: ["Type", "Available", "Unavailable", "Total", "Capacity (t)"], rows: fleet.map((row) => [row.label, row.available, row.unavailable, row.total, fmt.int(row.capacityTons)]) }} href="/dashboard/admin/trucks">
+            <SplitBars rows={fleet.map((row) => ({ label: row.label, a: row.available, b: row.unavailable, note: `${fmt.int(row.capacityTons)} t` }))} first="Available" second="Unavailable" empty="No trucks listed yet." />
+          </ChartCard>
+          <ChartCard title="Capacity distribution" subtitle="Trucks per payload band, tonnes" table={{ columns: ["Payload band", "Trucks"], rows: capacity.map((band) => [band.label, band.value]) }}>
+            {live.trucks ? <ColumnChart points={capacity} format={(value) => `${fmt.int(value)} trucks`} axisFormat={fmt.int} yTitle="Trucks" summary={`Trucks by payload: ${capacity.map((band) => `${band.label} ${band.value}`).join(", ")}.`} /> : <EmptyState>No trucks listed yet.</EmptyState>}
+          </ChartCard>
+        </div>
+
+        {/* Users */}
+        <SectionHeading id="users" title="Users" description={`Who is on the platform and who joined, ${granularityText}.`} />
+        <div className="grid gap-4 lg:grid-cols-3">
+          <ChartCard title="Users by role" subtitle={`${fmt.int(users.length)} accounts in total`} table={{ columns: ["Role", "Users", "Share", "Suspended"], rows: roles.map((item) => [item.label, fmt.int(item.value), fmt.pct(item.share), fmt.int(item.secondary ?? 0)]) }} href="/dashboard/admin/users">
+            <RankedBars items={roles} format={fmt.int} secondary={(item) => (item.secondary ? `${item.secondary} suspended` : "")} empty="No users yet." />
+            <div className="mt-6">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Account status (excluding administrators)</p>
+              <ShareBar parts={[{ label: "Active", value: live.activeUsers }, { label: "Suspended", value: live.suspendedUsers }]} total={live.users} unit="users" />
+            </div>
+          </ChartCard>
+          <ChartCard
+            className="lg:col-span-2"
+            title="New registrations by role"
+            subtitle={`Accounts created ${granularityText}; one panel per role on a shared scale`}
+            table={{ columns: ["Period", "Importers", "Truck owners", "Drivers"], rows: roleSeries[0].points.map((point, index) => [point.range, roleSeries[0].points[index].value, roleSeries[1].points[index].value, roleSeries[2].points[index].value]) }}
+          >
+            <div className="grid gap-4 md:grid-cols-3">
+              {roleSeries.map(({ role, points }) => (
+                <div key={role}>
+                  <p className="text-sm font-semibold text-navy">
+                    {ROLE_LABEL[role]} <span className="font-normal tabular-nums text-muted">· {fmt.int(points.reduce((total, point) => total + point.value, 0))}</span>
+                  </p>
+                  <ColumnChart points={points} format={(value) => `${fmt.int(value)} ${ROLE_LABEL[role].toLowerCase()}`} axisFormat={fmt.int} yTitle="Accounts" height={170} summary={`${ROLE_LABEL[role]} registrations ${periodText}.`} />
+                </div>
+              ))}
+            </div>
+          </ChartCard>
+        </div>
+
+        {/* Leaders */}
+        <SectionHeading id="leaders" title="Leaders" description="Who drives the most value in the period, ranked by booking value." />
+        <div className="grid gap-4 xl:grid-cols-2">
+          <ChartCard title="Top truck owners" subtitle={`Bookings on their trucks, completion and rating · values in ${CURRENCY}`} href="/dashboard/admin/users?role=TRUCK_OWNER">
+            <LeaderTable leaders={owners} kind="owner" />
+          </ChartCard>
+          <ChartCard title="Top importers" subtitle={`Bookings placed and completion · values in ${CURRENCY}`} href="/dashboard/admin/users?role=IMPORTER">
+            <LeaderTable leaders={importers} kind="importer" />
+          </ChartCard>
+        </div>
+
+        {/* Operations & risk */}
+        <SectionHeading id="risk" title="Operations and risk" description="Shipments, incidents, disputes, refunds, settlements and compliance for the period." />
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8">
+          <LiveFigure label="Active shipments" value={fmt.int(opsKpis.activeShipments)} detail={`${fmt.int(opsKpis.completedShipments)} completed`} href="/dashboard/admin/shipments" />
+          <LiveFigure label="Incidents" value={fmt.int(opsKpis.incidents)} detail={`${fmt.int(opsKpis.openIncidents)} open · ${fmt.int(opsKpis.accidents)} accidents`} href="/dashboard/admin/incidents" tone={opsKpis.openIncidents ? "bad" : "neutral"} />
+          <LiveFigure label="Insurance claims" value={fmt.int(opsKpis.insuranceClaims)} href="/dashboard/admin/insurance-claims" />
+          <LiveFigure label="Pending settlements" value={fmt.int(opsKpis.pendingSettlementsCount)} detail={fmt.rwfCompact(opsKpis.pendingSettlementsRwf)} href="/dashboard/admin/settlements" tone={opsKpis.pendingSettlementsCount ? "warn" : "neutral"} />
+          <LiveFigure label="Failed payouts" value={fmt.int(opsKpis.failedPayouts)} href="/dashboard/admin/settlements" tone={opsKpis.failedPayouts ? "bad" : "neutral"} />
+          <LiveFigure label="Reconciliation" value={fmt.int(opsKpis.reconciliationDiscrepancies)} detail="Discrepancies" href="/dashboard/admin/reconciliation" tone={opsKpis.reconciliationDiscrepancies ? "bad" : "neutral"} />
+          <LiveFigure label="Verifications" value={fmt.int(opsKpis.pendingVerifications)} detail="Awaiting review" href="/dashboard/admin/verifications" tone={opsKpis.pendingVerifications ? "warn" : "neutral"} />
+          <LiveFigure label="Document alerts" value={fmt.int(opsKpis.documentAlerts)} detail="Expired or expiring" href="/dashboard/admin/document-expiry" tone={opsKpis.documentAlerts ? "warn" : "neutral"} />
+        </div>
+        <div className="mt-4 grid gap-4 lg:grid-cols-3">
+          <ChartCard title="Disputes raised" subtitle={`Disputes opened, ${granularityText}`} badge={`${fmt.int(current.disputesRaised)} · ${fmt.pct(current.disputeRate)} of bookings`} table={seriesTable(disputeSeries, "disputes")} href="/dashboard/admin/disputes">
+            <ColumnChart points={disputeSeries} format={(value) => `${fmt.int(value)} disputes`} axisFormat={fmt.int} yTitle="Disputes" summary={`Disputes raised ${periodText}: ${current.disputesRaised}.`} />
+          </ChartCard>
+          <ChartCard title="Refund requests" subtitle={`Requests received, ${granularityText}`} badge={`${fmt.int(current.refundsRequested)} requests`} table={seriesTable(refundSeries, "requests")} href="/dashboard/admin/refunds">
+            <ColumnChart points={refundSeries} format={(value) => `${fmt.int(value)} requests`} axisFormat={fmt.int} yTitle="Requests" summary={`Refund requests ${periodText}: ${current.refundsRequested}.`} />
+          </ChartCard>
+          <ChartCard title="Incidents reported" subtitle={`Accidents, breakdowns, damage and delays, ${granularityText}`} badge={`${fmt.int(opsKpis.incidents)} incidents`} table={seriesTable(incidentSeries, "incidents")} href="/dashboard/admin/incidents">
+            <ColumnChart points={incidentSeries} format={(value) => `${fmt.int(value)} incidents`} axisFormat={fmt.int} yTitle="Incidents" summary={`Incidents ${periodText}: ${opsKpis.incidents}.`} />
+          </ChartCard>
+        </div>
+
+        {/* Reports */}
+        <section id="reports" className="mt-10 scroll-mt-24 rounded-2xl border border-line bg-card p-5 shadow-soft sm:p-6">
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+            <div className="max-w-2xl">
+              <h2 className="font-display text-xl font-semibold tracking-tight text-navy">Generate a report</h2>
+              <p className="mt-1 text-sm text-muted">
+                Reports cover <span className="font-semibold text-navy">{periodText}</span>. Each file opens with a metadata block: period (ISO 8601), time zone, currency (ISO 4217), generation time and preparer.
+              </p>
+              <label htmlFor="report-kind" className="mt-4 block text-sm font-medium text-navy">Report</label>
               <select
                 id="report-kind"
-                className="min-h-11 min-w-52 rounded-lg border border-line bg-white px-3.5 py-2.5 text-sm font-medium text-navy outline-none transition hover:border-brand/30 focus:border-brand focus:ring-2 focus:ring-brand/15"
+                className="mt-1 min-h-11 w-full rounded-lg border border-line bg-white px-3.5 py-2.5 text-sm font-medium text-navy outline-none transition hover:border-brand/30 focus:border-brand focus:ring-2 focus:ring-brand/15 sm:max-w-sm"
                 value={reportKind}
                 onChange={(event) => setReportKind(event.target.value as ReportKind)}
               >
-                <option value="overview">Marketplace summary</option>
-                <option value="bookings">Booking report</option>
-                <option value="trucks">Fleet report</option>
-                <option value="users">User directory</option>
+                {REPORTS.map((report) => <option key={report.kind} value={report.kind}>{report.label}</option>)}
               </select>
-              <GhostButton
-                type="button"
-                disabled={reportKind === "users" && (userCount === null || userCountError)}
-                onClick={() => handleGenerateReport("csv")}
-                className="min-h-11"
-              >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3" />
-                </svg>
-                Download CSV
-              </GhostButton>
-              <GhostButton
-                type="button"
-                disabled={reportKind === "users" && (userCount === null || userCountError)}
-                onClick={() => handleGenerateReport("pdf")}
-                className="min-h-11"
-              >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M7 3h7l5 5v13H7z" />
-                  <path d="M14 3v5h5M10 14h6M10 17h6" />
-                </svg>
-                Download PDF
-              </GhostButton>
+              <p className="mt-2 text-sm text-muted">{selectedReport.description}</p>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row lg:flex-col lg:pt-1">
+              {([
+                ["pdf", "Download PDF", "Formatted, A4 landscape"],
+                ["xls", "Download Excel", "One sheet per section"],
+                ["csv", "Download CSV", "UTF-8, RFC 4180"],
+              ] as const).map(([format, label, hint]) => (
+                <button
+                  key={format}
+                  type="button"
+                  onClick={() => exportReport(format)}
+                  className={`inline-flex min-h-11 items-center gap-3 rounded-lg px-4 py-2 text-left text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand ${format === "pdf" ? "bg-brand text-white hover:bg-brand-dark" : "border border-line bg-white text-navy hover:border-brand/40"}`}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ICONS[format]}</svg>
+                  <span>
+                    <span className="block">{label}</span>
+                    <span className={`block text-xs font-normal ${format === "pdf" ? "text-white/80" : "text-muted"}`}>{hint}</span>
+                  </span>
+                </button>
+              ))}
             </div>
           </div>
-          {reportKind === "users" && userCountError ? (
-            <p role="alert" className="mt-3 text-sm text-bad">
-              User data could not be loaded, so this report is unavailable.
-            </p>
+          {reportKind === "summary" ? (
+            <details className="mt-5 rounded-lg border border-line">
+              <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-navy">Preview key figures</summary>
+              <div className="px-4 pb-4">
+                <DataTable
+                  caption="Key figures"
+                  data={{
+                    columns: ["Measure", "Unit", "This period", "Previous", "Change", "Change unit"],
+                    rows: keyFigureRows().map((row) => row.map((cell, index) => (typeof cell === "number" && index >= 2 && index <= 3 ? cell.toLocaleString("en-GB", { maximumFractionDigits: 2 }) : cell === "" ? "—" : cell))) as (string | number)[][],
+                  }}
+                />
+              </div>
+            </details>
           ) : null}
         </section>
       </DashboardShell>

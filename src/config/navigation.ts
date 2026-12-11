@@ -131,6 +131,7 @@ export const NAVIGATION: Record<Role, NavGroup[]> = {
     {
       items: [
         { href: admin, label: "Overview", icon: "grid" },
+        { href: `${admin}/approvals`, label: "Approvals", icon: "shield", permissionAny: ["bookings", "drivers"] },
         { href: `${admin}/users`, label: "Users", icon: "users", permissionAny: ["users", "drivers"] },
         { href: `${admin}/trucks`, label: "Trucks", icon: "truck", permission: "trucks" },
         { href: `${admin}/bookings`, label: "Bookings", icon: "calendar", permission: "bookings" },

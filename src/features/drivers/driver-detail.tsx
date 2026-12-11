@@ -73,6 +73,11 @@ function DriverView({ driver }: { driver: Driver }) {
         ) : licence === "EXPIRING" ? (
           <Notice tone="warning" title="Licence expires soon">The licence expires on {formatDate(driver.licenceExpiry)}. Renew it to avoid being blocked.</Notice>
         ) : null}
+        {driver.verification === "REJECTED" && driver.verificationNote ? (
+          <Notice tone="danger" title="iBanga did not approve this driver">{driver.verificationNote} Fix the issue and upload the documents again; iBanga reviews them once more.</Notice>
+        ) : driver.verification === "APPROVED" ? (
+          <Notice tone="success" title="Approved by iBanga">You can assign {driver.name} to any of your trucks below, for any dates that do not clash with other work.</Notice>
+        ) : null}
         <EligibilityPanel result={eligibility} subject="driver" />
       </div>
 

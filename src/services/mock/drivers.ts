@@ -28,6 +28,7 @@ import {
   nowIso,
   queryList,
   replaceById,
+  requirePermission,
 } from "./util";
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -194,11 +195,14 @@ export const driverService: DriverService = {
       invalid("Choose a truck that belongs to this driver's owner.", {
         assignedTruckId: "Choose one of this owner's trucks.",
       });
-    const updated = {
+    const updated: Driver = {
       ...driver,
       ...patch,
       ownerId: driver.ownerId,
       userId: driver.userId,
+      // Approval is decided by an administrator through setVerification, never by a profile edit.
+      verification: driver.verification,
+      verificationNote: driver.verificationNote,
     };
     commit(
       (current) => ({
@@ -230,6 +234,88 @@ export const driverService: DriverService = {
       {
         audit: [
           audit(actor, "Changed driver status", "Driver", driver.ref, status),
+        ],
+      },
+    );
+    return updated;
+  },
+
+  async setVerification(actor, id, decision) {
+    await delay();
+    requirePermission(actor, "drivers");
+    const driver = ownDriver(actor, id);
+    const reason = decision.reason?.trim() ?? "";
+    if (!decision.approve && reason.length < 5)
+      invalid("Tell the owner and driver why the driver is not approved.", {
+        reason: "Enter a reason of at least 5 characters.",
+      });
+    const data = db();
+    if (
+      decision.approve &&
+      !data.documents.some(
+        (doc) =>
+          doc.subjectKind === "DRIVER" &&
+          doc.subjectId === id &&
+          doc.type === "DRIVER_LICENCE" &&
+          doc.status !== "REJECTED",
+      )
+    )
+      invalid(
+        "There is no driving licence on file for this driver. Ask the owner or driver to upload it first.",
+      );
+    const status = decision.approve ? "APPROVED" : "REJECTED";
+    const reviewedAt = nowIso();
+    const requests = data.verificationRequests.filter(
+      (request) =>
+        request.subjectKind === "DRIVER" &&
+        request.subjectId === id &&
+        request.status === "PENDING",
+    );
+    const documentIds = new Set(requests.flatMap((request) => request.documentIds));
+    const updated: Driver = {
+      ...driver,
+      verification: status,
+      verificationNote: decision.approve ? undefined : reason,
+    };
+    commit(
+      (current) => ({
+        ...current,
+        drivers: replaceById(current.drivers, id, () => updated),
+        // The decision also settles the driver's open verification request and its documents.
+        verificationRequests: current.verificationRequests.map((request) =>
+          requests.some((item) => item.id === request.id)
+            ? {
+                ...request,
+                status,
+                reviewedAt,
+                reviewedBy: actor.id,
+                rejectionReason: decision.approve ? undefined : reason,
+              }
+            : request,
+        ),
+        documents: current.documents.map((doc) =>
+          (documentIds.has(doc.id) ||
+            (doc.subjectKind === "DRIVER" && doc.subjectId === id)) &&
+          doc.status === "PENDING"
+            ? {
+                ...doc,
+                status,
+                reviewedAt,
+                reviewedBy: actor.id,
+                rejectionReason: decision.approve ? undefined : reason,
+              }
+            : doc,
+        ),
+      }),
+      {
+        audit: [
+          audit(
+            actor,
+            decision.approve ? "Approved driver" : "Rejected driver",
+            "Driver",
+            driver.ref,
+            decision.approve ? driver.name : `${driver.name}: ${reason}`,
+          ),
         ],
       },
     );

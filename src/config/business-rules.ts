@@ -241,7 +241,7 @@ export function driverEligibility(driver: Driver, documents: OpsDocument[], now:
   const reasons: string[] = [];
   if (driver.status === "SUSPENDED") reasons.push("The driver is suspended.");
   if (expiryState(driver.licenceExpiry, 0, now) === "EXPIRED") reasons.push("The driving licence has expired.");
-  if (driver.verification !== "APPROVED") reasons.push("The driver is not verified.");
+  if (driver.verification !== "APPROVED") reasons.push("iBanga has not approved this driver yet. An administrator approves drivers after checking their licence.");
   const licence = documents.find((item) => item.type === "DRIVER_LICENCE" && item.subjectId === driver.id);
   if (!licence) reasons.push("No licence document has been uploaded.");
   else if (effectiveDocumentStatus(licence, now) === "EXPIRED") reasons.push("The licence document has expired.");

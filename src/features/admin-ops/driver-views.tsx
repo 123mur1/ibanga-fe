@@ -16,6 +16,7 @@ import { useServiceQuery } from "@/hooks/use-service-query";
 import { formatDate, formatPercent, titleCase } from "@/lib/format";
 import { services } from "@/services";
 import type { Driver } from "@/types/ops";
+import { DriverApprovalActions } from "./approvals";
 import { DocumentList, ExpiryBadge } from "./document-list";
 import { EligibilityNotice } from "./eligibility-card";
 import { TextLink, useAdminLookups } from "./use-admin";
@@ -113,6 +114,10 @@ function DriverBody({ driver }: { driver: Driver }) {
           ]}
         />
         <p className="mt-4 text-xs text-muted">Identity numbers are never shown on this screen.</p>
+      </Section>
+
+      <Section title="Approval" description="Only approved drivers can be assigned to a truck and see or run trips." actions={<StatusBadge family="verification" status={driver.verification} />}>
+        <DriverApprovalActions driver={driver} />
       </Section>
 
       <Section title="Documents" description="Licence and supporting documents on file.">

@@ -15,6 +15,7 @@ const MUTATING_METHODS: Partial<Record<keyof Services, readonly string[]>> = {
     "create",
     "update",
     "setStatus",
+    "setVerification",
     "assign",
     "reassign",
     "cancelAssignment",
@@ -83,7 +84,7 @@ const SERVICE_DOMAINS: Partial<
 > = {
   cargoRequests: ["cargo-requests"],
   quotations: ["quotations", "cargo-requests", "shipments"],
-  drivers: ["drivers", "driver-assignments"],
+  drivers: ["drivers", "driver-assignments", "documents", "verification-requests"],
   trucks: ["truck-profiles"],
   shipments: ["shipments", "settlements"],
   settlements: ["settlements", "payouts"],

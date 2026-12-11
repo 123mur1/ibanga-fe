@@ -6,21 +6,32 @@ import { useToast } from "@/components/toast";
 import { GhostButton, PrimaryButton } from "@/components/ui";
 import { TripUpdateDialog } from "@/features/driver/trip-update-dialog";
 import { useOps } from "@/hooks/use-ops";
-import { REQUIRED_DOCUMENTS } from "@/lib/booking-stage";
+import { documentsApproved, documentsInReview, missingDocuments } from "@/lib/booking-stage";
 import { useIbanga } from "@/lib/store";
 import type { Booking, BookingStatus } from "@/lib/types";
 
 export function TripActions({ booking }: { booking: Booking }) {
   const { setBookingStatus } = useIbanga();
-  const { drivers } = useOps();
+  const { drivers, driverAssignments } = useOps();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [composing, setComposing] = useState(false);
-  const truckDrivers = drivers.filter((driver) => driver.assignedTruckId === booking.truckId);
-  const driverLink = `/dashboard/owner/drivers/new?truckId=${encodeURIComponent(booking.truckId)}`;
-  const documentsReady = REQUIRED_DOCUMENTS.every((required) =>
-    (booking.documents ?? []).some((document) => document.kind === required.kind),
+  // Drivers who usually drive this truck, plus any the owner assigned to it for a while.
+  const assignedHere = new Set(
+    driverAssignments
+      .filter((item) => item.truckId === booking.truckId && (item.status === "ACTIVE" || item.status === "UPCOMING"))
+      .map((item) => item.driverId),
   );
+  const truckDrivers = drivers.filter((driver) => driver.assignedTruckId === booking.truckId || assignedHere.has(driver.id));
+  const driverLink = `/dashboard/owner/drivers/new?truckId=${encodeURIComponent(booking.truckId)}`;
+  const documentsReady = documentsApproved(booking);
+  const missing = missingDocuments(booking);
+  const inReview = documentsInReview(booking);
+  const waitingNote = missing.length
+    ? `Waiting for the importer to upload the ${missing.map((item) => item.label.toLowerCase()).join(" and ")}.`
+    : inReview.length
+      ? `iBanga is checking the ${inReview.map((item) => item.label.toLowerCase()).join(" and ")}. You can start once they are approved.`
+      : null;
 
   async function move(status: BookingStatus, success: string) {
     if (busy) return;
@@ -50,14 +61,18 @@ export function TripActions({ booking }: { booking: Booking }) {
     return (
       <>
         <div className="rounded-xl border border-line bg-card p-4">
-          <p className="text-sm text-muted">Payment is in. The cargo and tax documents must also be uploaded before the trip can start.</p>
+          <p className="text-sm text-muted">
+            {documentsReady
+              ? "Payment is in and iBanga approved the cargo and tax documents. You can start the trip."
+              : "Payment is in. The trip can start once iBanga has approved the cargo and tax documents."}
+          </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <PrimaryButton type="button" disabled={busy || !documentsReady} onClick={() => void move("IN_PROGRESS", "Trip started.")}>
               {busy ? "Starting…" : "Start trip"}
             </PrimaryButton>
             <GhostButton type="button" onClick={() => setComposing(true)}>Send trip update</GhostButton>
           </div>
-          {!documentsReady ? <p className="mt-2 text-xs text-warn">Upload both required booking documents before starting the trip.</p> : null}
+          {waitingNote ? <p className="mt-2 text-xs text-warn">{waitingNote}</p> : null}
           <DriverAssignmentLinks drivers={truckDrivers} href={driverLink} />
         </div>
         {composing ? <TripUpdateDialog booking={booking} onClose={() => setComposing(false)} /> : null}
@@ -109,7 +124,7 @@ function DriverAssignmentLinks({
           {drivers.map((driver) => (
             <li key={driver.id}>
               <Link href={`/dashboard/owner/drivers/${driver.id}`} className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-navy hover:border-brand hover:text-brand">
-                {driver.name} · {driver.status.replaceAll("_", " ").toLowerCase()}
+                {driver.name} · {driver.verification === "APPROVED" ? driver.status.replaceAll("_", " ").toLowerCase() : "awaiting iBanga approval"}
               </Link>
             </li>
           ))}
@@ -117,9 +132,15 @@ function DriverAssignmentLinks({
       ) : (
         <p className="mt-1 text-xs text-muted">No driver is linked to this truck yet.</p>
       )}
-      <Link href={href} className="mt-2 inline-flex text-sm font-semibold text-brand hover:text-brand-dark">
-        Add a driver to this truck
-      </Link>
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+        <Link href="/dashboard/owner/drivers" className="inline-flex text-sm font-semibold text-brand hover:text-brand-dark">
+          Assign one of your drivers
+        </Link>
+        <Link href={href} className="inline-flex text-sm font-semibold text-brand hover:text-brand-dark">
+          Add a new driver
+        </Link>
+      </div>
+      <p className="mt-1 text-xs text-muted">Any approved driver of yours can drive any of your trucks: open the driver and assign them to this truck.</p>
     </div>
   );
 }
